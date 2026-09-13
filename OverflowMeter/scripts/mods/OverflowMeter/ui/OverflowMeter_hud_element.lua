@@ -5,11 +5,14 @@ local Estimator = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/Overfl
 local Geometry = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_gauge_geometry")
 local Stats = mod._stats
 local Snapshot = mod._snapshot
+local Recovery = mod._recovery
+local ExternalRecovery = mod._external_recovery
 
 local Color = Color
 local ScriptUnit = ScriptUnit
 local math_abs = math.abs
 local math_floor = math.floor
+local math_max = math.max
 local pairs = pairs
 local string_format = string.format
 local table_clear = table.clear
@@ -160,6 +163,44 @@ local function _gradient_rgb(t)
     end
 
     return { math_floor(_lerp(c0[1], c1[1], local_t) + 0.5), math_floor(_lerp(c0[2], c1[2], local_t) + 0.5), math_floor(_lerp(c0[3], c1[3], local_t) + 0.5) }
+end
+
+local function _external_wanted(sample, prefix, max_toughness, replenish_multiplier)
+    -- Percentage/flat and modified/unmodified calls are distinct in the game API.
+    return (sample[prefix .. "fraction"] or 0) * max_toughness * replenish_multiplier
+        + (sample[prefix .. "ignore_fraction"] or 0) * max_toughness
+        + (sample[prefix .. "flat"] or 0) * replenish_multiplier
+        + (sample[prefix .. "ignore_flat"] or 0)
+end
+
+local function _refresh_live_context(ctx)
+    local player_unit = ctx.unit
+
+    if not player_unit or not ALIVE[player_unit] then
+        return false
+    end
+
+    local buff_extension = ScriptUnit.has_extension(player_unit, "buff_system")
+    local toughness_extension = ScriptUnit.has_extension(player_unit, "toughness_system")
+    local talent_extension = ScriptUnit.has_extension(player_unit, "talent_system")
+    local ability_extension = ScriptUnit.has_extension(player_unit, "ability_system")
+
+    if not buff_extension
+        or not toughness_extension
+        or buff_extension ~= ctx.buff_extension
+        or toughness_extension ~= ctx.toughness_extension
+        or talent_extension ~= ctx.talent_extension
+        or ability_extension ~= ctx.ability_extension
+    then
+        return false
+    end
+
+    ctx.buff_extension = buff_extension
+    ctx.toughness_extension = toughness_extension
+    ctx.talent_extension = talent_extension
+    ctx.ability_extension = ability_extension
+
+    return true
 end
 
 local SEGMENT_RGB = {}
@@ -588,7 +629,6 @@ HudElementOverflowMeter._check_supported = function (self, settings)
     ctx.toughness_extension = toughness_extension
     ctx.talent_extension = talent_extension
     ctx.ability_extension = ScriptUnit.has_extension(player_unit, "ability_system")
-    ctx.coherency_extension = ScriptUnit.has_extension(player_unit, "coherency_system")
 
     self._pulses.set_context(player_unit, buff_extension, toughness_extension, talent_extension)
 
@@ -623,13 +663,13 @@ end
 HudElementOverflowMeter._count_allies = function (self)
     local allies = 0
     local allies_missing = 0
-    local coherency_extension = self._ctx.coherency_extension
+    local player_unit = self._ctx.unit
 
-    if coherency_extension and coherency_extension.in_coherence_units then
-        local units_in_coherency = coherency_extension:in_coherence_units()
+    if player_unit and ALIVE[player_unit] then
+        local coherency_extension = ScriptUnit.has_extension(player_unit, "coherency_system")
+        local units_in_coherency = coherency_extension and coherency_extension:in_coherence_units()
 
         if units_in_coherency then
-            local player_unit = self._ctx.unit
             local alive_units = ALIVE
 
             for coherency_unit in pairs(units_in_coherency) do
@@ -670,13 +710,23 @@ HudElementOverflowMeter._consume_bar_gain = function (self, toughness_damage, ma
 end
 
 HudElementOverflowMeter._sample = function (self)
+    local ctx = self._ctx
+
+    if not _refresh_live_context(ctx) then
+        self._supported = false
+        self._guard_timer = 0
+
+        self:_reset_display()
+
+        return
+    end
+
     if self._archetype == ARCHETYPE_VETERAN then
         self:_sample_veteran()
 
         return
     end
 
-    local ctx = self._ctx
     local sources = self._sources
     local pulses = self._pulses
     local buffs_by_name = ctx.buffs_by_name
@@ -702,6 +752,7 @@ HudElementOverflowMeter._sample = function (self)
     local toughness_extension = ctx.toughness_extension
     local max_toughness = toughness_extension:max_toughness()
     local is_full = toughness_extension:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
+    local external = ExternalRecovery.sample(ctx, is_full)
     local bar_gain = self:_consume_bar_gain(toughness_extension:toughness_damage(), max_toughness)
     local adapters = sources.adapters
     local total_rate = 0
@@ -709,10 +760,12 @@ HudElementOverflowMeter._sample = function (self)
     for i = 1, #adapters do
         local adapter = adapters[i]
 
-        if adapter.is_active(ctx) then
+        if adapter.is_active(ctx) and Recovery.is_allowed(ctx, adapter.recovery_reason) then
             total_rate = total_rate + adapter.estimate_per_second(ctx)
         end
     end
+
+    total_rate = total_rate + external.continuous_fraction
 
     local replenish_multiplier = 1
     local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
@@ -733,18 +786,25 @@ HudElementOverflowMeter._sample = function (self)
     end
 
     local pending_pulse_fraction = pulses.consume()
+    local external_full_wanted = _external_wanted(external, "full_", max_toughness, replenish_multiplier)
     local pulse_offered_per_second = 0
 
-    if pending_pulse_fraction > 0 and allies > 0 then
-        pulse_offered_per_second = pending_pulse_fraction * max_toughness * sources.share_fraction * ally_multiplier / SAMPLE_INTERVAL
+    if allies > 0 then
+        pulse_offered_per_second = (pending_pulse_fraction * max_toughness + external_full_wanted)
+            * sources.share_fraction
+            * ally_multiplier
+            / SAMPLE_INTERVAL
     end
 
-    local nominal_ceiling = sources.available_max_fraction(ctx) * max_toughness * sources.share_fraction * ally_multiplier
+    local nominal_ceiling = (sources.available_max_fraction(ctx) + external.continuous_fraction)
+        * max_toughness
+        * sources.share_fraction
+        * ally_multiplier
 
     self._estimator:sample(is_full, total_rate > 0, share_per_ally_per_second * ally_multiplier, pulse_offered_per_second, nominal_ceiling, allies, allies_missing)
 
-    local stats_overflow = pulses.consume_overflow()
-    local stats_shareable = pending_pulse_fraction > 0 and pending_pulse_fraction * max_toughness or 0
+    local stats_overflow = pulses.consume_overflow() + external_full_wanted
+    local stats_shareable = pending_pulse_fraction * max_toughness + external_full_wanted
 
     if is_full and total_rate > 0 then
         local continuous_amount = total_rate * max_toughness * replenish_multiplier * SAMPLE_INTERVAL
@@ -765,6 +825,7 @@ HudElementOverflowMeter._sample_veteran = function (self)
     local max_toughness = toughness_extension:max_toughness()
     local toughness_damage = toughness_extension:toughness_damage()
     local is_full = toughness_extension:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
+    local external = ExternalRecovery.sample(ctx, is_full)
     local share_fraction = sources.share_fraction
     local bar_gain = self:_consume_bar_gain(toughness_damage, max_toughness)
 
@@ -783,7 +844,14 @@ HudElementOverflowMeter._sample_veteran = function (self)
         continuous_offered_per_second = share_fraction * bar_gain * ally_multiplier / SAMPLE_INTERVAL
     end
 
-    local pending_excess = pulses.consume()
+    local replenish_multiplier = 1
+    local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
+
+    if stat_buffs then
+        replenish_multiplier = (stat_buffs.toughness_replenish_modifier or 1) * (stat_buffs.toughness_replenish_multiplier or 1)
+    end
+
+    local pending_excess = pulses.consume() + _external_wanted(external, "full_", max_toughness, replenish_multiplier)
     local pulse_offered_per_second = 0
 
     if pending_excess > 0 and allies > 0 then
@@ -793,16 +861,9 @@ HudElementOverflowMeter._sample_veteran = function (self)
     local continuous_overflow = 0
 
     if is_full then
-        local continuous_fraction = pulses.active_continuous_fraction()
+        local continuous_fraction = pulses.active_continuous_fraction() + external.continuous_fraction
 
         if continuous_fraction > 0 then
-            local replenish_multiplier = 1
-            local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
-
-            if stat_buffs then
-                replenish_multiplier = (stat_buffs.toughness_replenish_modifier or 1) * (stat_buffs.toughness_replenish_multiplier or 1)
-            end
-
             local continuous_per_second = continuous_fraction * max_toughness * replenish_multiplier
 
             continuous_overflow = continuous_per_second * SAMPLE_INTERVAL
@@ -826,13 +887,21 @@ HudElementOverflowMeter._sample_veteran = function (self)
         self._burst_flash_remaining = self._burst_flash_remaining - 1
     end
 
-    local nominal_ceiling = sources.available_max_fraction(ctx) * max_toughness * share_fraction * ally_multiplier
+    local nominal_ceiling = (sources.available_max_fraction(ctx) + external.continuous_fraction)
+        * max_toughness
+        * share_fraction
+        * ally_multiplier
 
     self._estimator:sample(is_full, bar_gain > 0, continuous_offered_per_second, pulse_offered_per_second, nominal_ceiling, allies, allies_missing)
 
     local stats_overflow = pending_excess + continuous_overflow + pulses.consume_burst_overflow()
+    local group_pulse_shareable = _external_wanted(external, "group_", max_toughness, replenish_multiplier)
+    local group_full_pulse_shareable = _external_wanted(external, "group_full_", max_toughness, replenish_multiplier)
+    local group_non_full_shareable = group_pulse_shareable - group_full_pulse_shareable
 
-    Stats.add_event(bar_gain, stats_overflow, bar_gain + stats_overflow, allies)
+    -- Born Leader shares the attempted amount, not merely the part that fit in the
+    -- Veteran's bar. max() replaces the detected attempt's observed bar-gain portion.
+    Stats.add_event(bar_gain, stats_overflow, math_max(bar_gain, group_non_full_shareable) + stats_overflow, allies)
 end
 
 HudElementOverflowMeter._display_state = function (self, settings)

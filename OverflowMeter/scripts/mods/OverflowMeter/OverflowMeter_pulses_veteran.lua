@@ -2,6 +2,7 @@
 local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
 local Sources = mod._sources_veteran
+local Recovery = mod._recovery
 
 local ScriptUnit = ScriptUnit
 local Managers = Managers
@@ -150,8 +151,8 @@ local function _accumulate_wanted(wanted)
     end
 end
 
-local function _add_pulse(fraction, apply_replenish_stat_buffs)
-    if not fraction or fraction <= 0 then
+local function _add_pulse(fraction, apply_replenish_stat_buffs, reason)
+    if not fraction or fraction <= 0 or not Recovery.is_allowed(Pulses, reason) then
         return
     end
 
@@ -176,6 +177,10 @@ local function _add_pulse(fraction, apply_replenish_stat_buffs)
 end
 
 local function _add_melee_kill_pulse()
+    if not Recovery.is_allowed(Pulses, nil) then
+        return
+    end
+
     local toughness_extension = Pulses.toughness_extension
 
     if not toughness_extension then
@@ -195,7 +200,11 @@ local function _add_melee_kill_pulse()
     end
 end
 
-local function _add_burst()
+local function _add_burst(reason)
+    if not Recovery.is_allowed(Pulses, reason) then
+        return
+    end
+
     local toughness_extension = Pulses.toughness_extension
 
     if not toughness_extension then
@@ -243,15 +252,24 @@ Pulses.active_continuous_fraction = function()
     local now = _now()
     local total = 0
 
-    if Pulses.has_executioners_stance and now < Pulses.stance_active_until then
+    if Pulses.has_executioners_stance
+        and now < Pulses.stance_active_until
+        and Recovery.is_allowed(Pulses, "veteran_ranged_stance")
+    then
         total = total + Sources.stance_regen_rate
     end
 
-    if Pulses.has_catch_a_breath and now > Pulses.catch_a_breath_last_hit_t + Sources.catch_a_breath_cooldown then
+    if Pulses.has_catch_a_breath
+        and now > Pulses.catch_a_breath_last_hit_t + Sources.catch_a_breath_cooldown
+        and Recovery.is_allowed(Pulses, "talent_toughness_3")
+    then
         total = total + Sources.catch_a_breath_rate
     end
 
-    if Pulses.has_confirmed_kill and now < Pulses.confirmed_kill_regen_until then
+    if Pulses.has_confirmed_kill
+        and now < Pulses.confirmed_kill_regen_until
+        and Recovery.is_allowed(Pulses, "talent_toughness_1")
+    then
         total = total + Sources.confirmed_kill_regen_rate
     end
 
@@ -360,11 +378,11 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
     end
 
     if Pulses.has_out_for_blood then
-        _add_pulse(Sources.out_for_blood_fraction, true)
+        _add_pulse(Sources.out_for_blood_fraction, true, "talent_toughness_3")
     end
 
     if Pulses.has_exhilarating and hit_weakspot and attack_type == ATTACK_TYPE_RANGED then
-        _add_pulse(Sources.exhilarating_fraction, true)
+        _add_pulse(Sources.exhilarating_fraction, true, "talent_toughness_2")
     end
 
     local is_elite_or_special = false
@@ -378,7 +396,7 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
     end
 
     if Pulses.has_confirmed_kill and is_elite_or_special then
-        _add_pulse(Sources.confirmed_kill_instant_fraction, true)
+        _add_pulse(Sources.confirmed_kill_instant_fraction, true, "talent_toughness_1")
 
         Pulses.confirmed_kill_regen_until = _now() + Sources.confirmed_kill_regen_duration
     end
@@ -395,7 +413,7 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
         local stacks = _focus_target_stacks()
 
         if stacks > 0 then
-            _add_pulse(Sources.target_down_fraction_per_stack * stacks, false)
+            _add_pulse(Sources.target_down_fraction_per_stack * stacks, false, "veteran_tag")
         end
     end
 end
@@ -409,7 +427,7 @@ mod:hook_safe(CLASS.ActionVeteranCombatAbility, "start", function(self, action_s
     local class_tag = tweak_data and tweak_data.class_tag
 
     if class_tag == "squad_leader" or class_tag == "shock_trooper" then
-        _add_burst()
+        _add_burst("ability_stance")
     elseif (class_tag == "ranger" or class_tag == "base") and Pulses.has_executioners_stance then
         Pulses.stance_active_until = t + _stance_duration()
     end
@@ -468,11 +486,11 @@ mod:hook_safe(CLASS.ActionUnwield, "start", function(self, action_settings, t, t
     if is_ranged and t > Pulses.last_ranged_wield_t + cooldown then
         Pulses.last_ranged_wield_t = t
 
-        _add_pulse(Sources.on_your_toes_fraction, true)
+        _add_pulse(Sources.on_your_toes_fraction, true, "veteran_weapon_switch")
     elseif is_melee and t > Pulses.last_melee_wield_t + cooldown then
         Pulses.last_melee_wield_t = t
 
-        _add_pulse(Sources.on_your_toes_fraction, true)
+        _add_pulse(Sources.on_your_toes_fraction, true, "veteran_weapon_switch")
     end
 end)
 

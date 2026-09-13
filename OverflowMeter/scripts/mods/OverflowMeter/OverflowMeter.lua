@@ -132,6 +132,8 @@ mod.on_setting_changed = function (setting_id)
 end
 
 mod._stats = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_stats")
+mod._recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_recovery")
+mod._external_recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_external_recovery")
 mod._sources = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources")
 mod._pulses = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_pulses")
 mod._sources_veteran = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources_veteran")
@@ -172,6 +174,8 @@ mod:hook_safe(CLASS.PlayerUnitBuffExtension, "_set_proc_active_start_time", func
 end)
 
 mod:hook_safe(CLASS.AttackReportManager, "add_attack_result", function (self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
+    mod._external_recovery.on_attack_result(attacked_unit, attack_result)
+
     local pulses = mod._pulses
 
     if not pulses.enabled then
@@ -185,6 +189,16 @@ mod:hook_safe(CLASS.AttackReportManager, "add_attack_result", function (self, da
     pulses.on_attack_result(damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
 end)
 
+-- Timed recipient buffs are the only exact client signal for some server-selected
+-- recovery targets. Both first application and max-stack refresh must be observed.
+mod:hook_safe(CLASS.PlayerUnitBuffExtension, "rpc_add_buff", function (self, channel_id, game_object_id, buff_template_id)
+    mod._external_recovery.on_buff_added(self, buff_template_id)
+end)
+
+mod:hook_safe(CLASS.PlayerUnitBuffExtension, "rpc_buff_set_start_time", function (self, channel_id, game_object_id, server_index)
+    mod._external_recovery.on_buff_start_time(self, server_index)
+end)
+
 local function disable_all_pulses()
     local pulses_by_archetype = mod._pulses_by_archetype
 
@@ -193,6 +207,8 @@ local function disable_all_pulses()
             pulses.disable()
         end
     end
+
+    mod._external_recovery.disable()
 end
 
 mod._disable_all_pulses = disable_all_pulses
@@ -280,6 +296,7 @@ end
 mod.on_unload = function ()
     mod._share.teardown()
     mod._snapshot.teardown()
+    mod._external_recovery.disable()
 end
 
 mod.hold_mission_summary = function (is_pressed)

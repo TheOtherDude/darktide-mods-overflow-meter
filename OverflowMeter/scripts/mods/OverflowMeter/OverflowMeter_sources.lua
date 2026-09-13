@@ -1,6 +1,8 @@
+local mod = get_mod("OverflowMeter")
 local ArchetypeToughnessTemplates = require("scripts/settings/toughness/archetype_toughness_templates")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
 local SpecialRulesSettings = require("scripts/settings/ability/special_rules_settings")
+local Recovery = mod._recovery
 
 local special_rules = SpecialRulesSettings.special_rules
 local cryptic_settings = TalentSettings.cryptic or {}
@@ -103,6 +105,7 @@ end
 
 local precision_stance = {
     name = "precision_stance",
+    recovery_reason = "ability_stance",
     is_active = function (ctx)
         if not _find_precision_stance_buff(ctx.buffs_by_name) then
             return false
@@ -138,6 +141,7 @@ local precision_stance = {
 
 local toughness_per_charge = {
     name = "toughness_per_charge",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         return ctx.buffs_by_name[TOUGHNESS_PER_CHARGE_BUFF_NAME] ~= nil
     end,
@@ -177,6 +181,7 @@ local toughness_per_charge = {
 
 local ranged_kill_regeneration = {
     name = "ranged_kill_regeneration",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         return ctx.buffs_by_name[RANGED_STACKING_BUFF_NAME] ~= nil
     end,
@@ -223,7 +228,7 @@ local function _available_max_fraction(adapters, ctx)
     for i = 1, #adapters do
         local adapter = adapters[i]
 
-        if adapter.is_available and adapter.is_available(ctx) then
+        if adapter.is_available and adapter.is_available(ctx) and Recovery.is_allowed(ctx, adapter.recovery_reason) then
             total = total + adapter.max_rate(ctx)
         end
     end
@@ -233,6 +238,7 @@ end
 
 local temporary_regeneration = {
     name = "temporary_regeneration",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         local buffs_by_name = ctx.buffs_by_name
 

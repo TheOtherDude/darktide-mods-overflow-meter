@@ -2,6 +2,7 @@
 local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
 local Sources = mod._sources
+local Recovery = mod._recovery
 
 local ScriptUnit = ScriptUnit
 local math_min = math.min
@@ -90,8 +91,8 @@ local function _accumulate_overflow(fraction)
     end
 end
 
-local function _add_pulse(fraction, apply_replenish_stat_buffs)
-    if not fraction or fraction <= 0 then
+local function _add_pulse(fraction, apply_replenish_stat_buffs, reason)
+    if not fraction or fraction <= 0 or not Recovery.is_allowed(Pulses, reason) then
         return
     end
 
@@ -112,6 +113,10 @@ local function _add_pulse(fraction, apply_replenish_stat_buffs)
 end
 
 local function _add_melee_kill_pulse()
+    if not Recovery.is_allowed(Pulses, nil) then
+        return
+    end
+
     local fraction = Sources.melee_kill_base_fraction
     local buff_extension = Pulses.buff_extension
     local stat_buffs = buff_extension and buff_extension.stat_buffs and buff_extension:stat_buffs()
@@ -165,7 +170,7 @@ Pulses.on_proc_active = function(buff_extension, index)
         fixed_percentage = fixed_percentage * math_min(fire_step, Sources.max_continuous_fire_steps)
     end
 
-    _add_pulse(fixed_percentage, false)
+    _add_pulse(fixed_percentage, false, nil)
 end
 
 Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
@@ -174,7 +179,7 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
     end
 
     if Pulses.has_discharge_toughness_talent and damage_profile and damage_profile.name == Sources.discharge_damage_profile_name then
-        _add_pulse(Sources.discharge_hit_fraction, true)
+        _add_pulse(Sources.discharge_hit_fraction, true, "ability_shout")
     end
 
     if attack_result ~= ATTACK_RESULT_DIED then
@@ -186,7 +191,7 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
     end
 
     if hit_weakspot and Pulses.has_weakspot_talent then
-        _add_pulse(Sources.weakspot_kill_fraction, true)
+        _add_pulse(Sources.weakspot_kill_fraction, true, "cryptic_talent")
     end
 
     if Pulses.has_dissector_talent and attacked_unit then
@@ -195,7 +200,7 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
         local tags = breed and breed.tags
 
         if tags and (tags.elite or tags.special) then
-            _add_pulse(Sources.dissector_kill_fraction, true)
+            _add_pulse(Sources.dissector_kill_fraction, true, "cryptic_talent")
         end
     end
 end
@@ -208,7 +213,7 @@ mod:hook_safe(CLASS.ActionCrypticDischarge, "start", function(self, action_setti
     local talent_extension = self._talent_extension
 
     if talent_extension and talent_extension.has_special_rule and talent_extension:has_special_rule(Sources.discharge_restore_special_rule) then
-        _add_pulse(Sources.discharge_use_fraction, true)
+        _add_pulse(Sources.discharge_use_fraction, true, "ability_shout")
     end
 end)
 
