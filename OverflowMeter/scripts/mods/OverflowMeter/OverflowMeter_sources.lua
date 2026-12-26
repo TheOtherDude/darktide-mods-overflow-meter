@@ -16,9 +16,11 @@
 -- `ability_extension` and `buff_extension`.
 -- module: OverflowMeter_sources
 -- author: LucLeto
+local mod = get_mod("OverflowMeter")
 local ArchetypeToughnessTemplates = require("scripts/settings/toughness/archetype_toughness_templates")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
 local SpecialRulesSettings = require("scripts/settings/ability/special_rules_settings")
+local Recovery = mod._recovery
 
 -- ----------------------------------------------------------------------------
 -- Constants
@@ -145,6 +147,7 @@ end
 -- Needs the stance buff and the restore special rule. The rate comes from the buff template.
 local precision_stance = {
     name = "precision_stance",
+    recovery_reason = "ability_stance",
     is_active = function (ctx)
         if not _find_precision_stance_buff(ctx.buffs_by_name) then
             return false
@@ -182,6 +185,7 @@ local precision_stance = {
 -- The highest rate assumes every charge is held.
 local toughness_per_charge = {
     name = "toughness_per_charge",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         return ctx.buffs_by_name[TOUGHNESS_PER_CHARGE_BUFF_NAME] ~= nil
     end,
@@ -222,6 +226,7 @@ local toughness_per_charge = {
 --- Superior Defence Engrams: ranged kills grant stacks, each regenerating 1 % per second.
 local ranged_kill_regeneration = {
     name = "ranged_kill_regeneration",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         return ctx.buffs_by_name[RANGED_STACKING_BUFF_NAME] ~= nil
     end,
@@ -272,7 +277,7 @@ local function _available_max_fraction(adapters, ctx)
     for i = 1, #adapters do
         local adapter = adapters[i]
 
-        if adapter.is_available and adapter.is_available(ctx) then
+        if adapter.is_available and adapter.is_available(ctx) and Recovery.is_allowed(ctx, adapter.recovery_reason) then
             total = total + adapter.max_rate(ctx)
         end
     end
@@ -283,6 +288,7 @@ end
 --- The temporary regeneration talents together; active while any of their proc buffs is active.
 local temporary_regeneration = {
     name = "temporary_regeneration",
+    recovery_reason = "cryptic_talent",
     is_active = function (ctx)
         local buffs_by_name = ctx.buffs_by_name
 

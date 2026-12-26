@@ -98,6 +98,52 @@ Stats.add_event = function (recovered, overflowed, shareable, allies)
     end
 end
 
+--- Adds one reconciled sample's amounts to the totals for always-share talents.
+-- `shareable_with_ally` and `shareable_ally_sum` reflect the per-event coherency counts captured
+-- when each recovery event landed, rather than a single sample-end ally count.
+-- number: recovered Toughness that filled the bar (observed + inferred)
+-- number: overflowed Toughness lost against the cap
+-- number: shareable Toughness the talent could share
+-- ?number: shareable_with_ally shareable amount generated with at least one ally in Coherency
+-- ?number: shareable_ally_sum shareable amount weighted by allies in Coherency
+Stats.add_reconciled_event = function (recovered, overflowed, shareable, shareable_with_ally, shareable_ally_sum)
+    local changed = false
+
+    if recovered > 0 then
+        Stats.replenished = Stats.replenished + recovered
+        Stats.generated = Stats.generated + recovered
+
+        changed = true
+    end
+
+    if overflowed > 0 then
+        Stats.overflowed = Stats.overflowed + overflowed
+        Stats.generated = Stats.generated + overflowed
+
+        changed = true
+    end
+
+    if shareable > 0 then
+        Stats.shareable = Stats.shareable + shareable
+
+        changed = true
+
+        if share_fraction > 0 then
+            if shareable_with_ally and shareable_with_ally > 0 then
+                Stats.shared = Stats.shared + share_fraction * shareable_with_ally
+            end
+
+            if shareable_ally_sum and shareable_ally_sum > 0 then
+                Stats.shared_total = Stats.shared_total + share_fraction * shareable_ally_sum
+            end
+        end
+    end
+
+    if changed then
+        Stats.version = Stats.version + 1
+    end
+end
+
 --- Returns the share efficiency: the part of the shareable Toughness offered with an ally in Coherency.
 -- The ally count does not matter, because both talents give every ally the full share.
 -- treturn: number from 0 to 1

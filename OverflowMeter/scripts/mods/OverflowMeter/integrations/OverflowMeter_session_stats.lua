@@ -128,10 +128,22 @@ local function _choose_metrics(settings)
 end
 
 --- Formats a metric's current total, rounded like the chat line.
+-- Always-share archetypes (Born Leader, Shared Boon) combine visible and inferred recovery, so
+-- Replenished is also prefixed with `~` for those archetypes.
 -- tab: metric entry of `METRICS`
 -- treturn: string
 local function _format_value(metric)
-    local prefix = metric.estimated and ESTIMATE_PREFIX or ""
+    local estimated = metric.estimated
+
+    if not estimated then
+        local sources = Stats.archetype and mod._sources_by_archetype and mod._sources_by_archetype[Stats.archetype]
+
+        if sources and not sources.continuous_when_full then
+            estimated = true
+        end
+    end
+
+    local prefix = estimated and ESTIMATE_PREFIX or ""
 
     return string_format("%s%d%s", prefix, math_floor(metric.value() + 0.5), metric.suffix or "")
 end

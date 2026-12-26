@@ -195,12 +195,24 @@ Snapshot.get = function (account_id)
 end
 
 --- Returns whether an entry's value for a metric was observed rather than estimated.
--- Only the local player's Replenished is observed; a teammate's values are always their estimate.
+-- Only the local player's Replenished on continuous-when-full archetypes (Power Overflow) is
+-- observed directly from the bar; always-share archetypes combine visible and inferred recovery,
+-- and a teammate's values are always their estimate.
 -- tab: entry snapshot entry
 -- tab: metric entry of `METRICS`
 -- treturn: bool
 Snapshot.is_observed = function (entry, metric)
-    return metric.observed and not entry.remote
+    if not metric.observed or not entry or entry.remote then
+        return false
+    end
+
+    local sources = entry.archetype and mod._sources_by_archetype and mod._sources_by_archetype[entry.archetype]
+
+    if sources and not sources.continuous_when_full then
+        return false
+    end
+
+    return true
 end
 
 --- Copies the local totals into the local player's entry, rounded to whole numbers.

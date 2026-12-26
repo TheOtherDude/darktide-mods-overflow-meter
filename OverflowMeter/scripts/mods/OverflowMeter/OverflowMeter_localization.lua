@@ -22,6 +22,12 @@ if type(BORN_LEADER) ~= "string" or BORN_LEADER == "" or BORN_LEADER:find("loc_t
     BORN_LEADER = "Born Leader"
 end
 
+local SHARED_BOON = Localize and Localize("loc_dauntless_passive_toughness_sharing_name")
+
+if type(SHARED_BOON) ~= "string" or SHARED_BOON == "" or SHARED_BOON:find("loc_dauntless", 1, true) then
+    SHARED_BOON = "Shared Boon"
+end
+
 return {
     mod_name = {
         en = "Overflow Meter",
@@ -38,7 +44,7 @@ return {
         ["zh-tw"] = "Overflow Meter",
     },
     mod_description = {
-        en = "Estimates when and how effectively toughness-sharing talents - " .. POWER_OVERFLOW .. " (Skitarii) and " .. BORN_LEADER .. " (Veteran) - share Toughness with nearby teammates. Exact values are unavailable to multiplayer clients because these talents are processed by the server.",
+        en = "Estimates when and how effectively toughness-sharing talents - " .. POWER_OVERFLOW .. " (Skitarii), " .. BORN_LEADER .. " (Veteran), and " .. SHARED_BOON .. " (Sister) - share Toughness with nearby teammates. Exact values are unavailable to multiplayer clients because these talents are processed by the server.",
         fr = "Estime quand et avec quelle efficacité le talent de Skitarii " .. POWER_OVERFLOW .. " partage de la Robustesse avec les coéquipiers proches. Les valeurs exactes ne sont pas accessibles aux clients multijoueurs, car le talent est traité par le serveur.",
         de = "Schätzt, wann und wie effektiv zähigkeitsteilende Talente – " .. POWER_OVERFLOW .. " (Skitarii) und " .. BORN_LEADER .. " (Veteran) – Zähigkeit mit Verbündeten in der Nähe teilen. Genaue Werte sind für Multiplayer-Clients nicht verfügbar, da diese Talente serverseitig verarbeitet werden.",
         it = "Stima quando e con quale efficacia il talento Skitarii " .. POWER_OVERFLOW .. " condivide Resistenza con i compagni vicini. I valori esatti non sono disponibili ai client multigiocatore perché il talento viene elaborato dal server.",
@@ -66,7 +72,7 @@ return {
         ["zh-tw"] = POWER_OVERFLOW .. " 儀表",
     },
     overflow_meter_group_tooltip = {
-        en = "Shows an estimate of Toughness offered through " .. POWER_OVERFLOW .. " (Skitarii) or " .. BORN_LEADER .. " (Veteran). Exact values are unavailable to multiplayer clients because these talents are processed by the server.",
+        en = "Shows an estimate of Toughness offered through " .. POWER_OVERFLOW .. " (Skitarii), " .. BORN_LEADER .. " (Veteran), or " .. SHARED_BOON .. " (Sister). Exact values are unavailable to multiplayer clients because these talents are processed by the server.",
         fr = "Affiche une estimation de la Robustesse fournie par " .. POWER_OVERFLOW .. ". Les valeurs exactes ne sont pas accessibles aux clients multijoueurs, car le talent est traité par le serveur.",
         de = "Zeigt eine Schätzung der durch " .. POWER_OVERFLOW .. " (Skitarii) oder " .. BORN_LEADER .. " (Veteran) angebotenen Zähigkeit. Genaue Werte sind für Multiplayer-Clients nicht verfügbar, da diese Talente serverseitig verarbeitet werden.",
         it = "Mostra una stima della Resistenza fornita tramite " .. POWER_OVERFLOW .. ". I valori esatti non sono disponibili ai client multigiocatore perché il talento viene elaborato dal server.",
@@ -556,7 +562,7 @@ return {
         ["zh-tw"] = "任務總結",
     },
     mission_summary_group_tooltip = {
-        en = "Totals for the Toughness you replenished, wasted against your maximum, and offered to allies during the current mission. Only the replenished total is read from your own Toughness bar; everything else is estimated.",
+        en = "Totals for the Toughness you replenished, wasted against your maximum, and offered to allies during the current mission. For Power Overflow, the replenished total is read from your own Toughness bar; for Born Leader and Shared Boon, it combines visible bar recovery with inferred recovery (all other totals are estimated).",
         fr = "Totaux de la Robustesse que vous avez régénérée, perdue au maximum et fournie aux alliés pendant la mission en cours. Seul le total régénéré est lu sur votre barre de Robustesse, le reste est estimé.",
         de = "Summen der Zähigkeit, die du in der laufenden Mission wiederhergestellt, an deiner Obergrenze verschwendet und Verbündeten angeboten hast. Nur die wiederhergestellte Summe wird von deiner eigenen Zähigkeitsleiste abgelesen, alles andere ist geschätzt.",
         it = "Totali della Resistenza rigenerata, sprecata contro il massimo e fornita agli alleati nella missione in corso. Solo il totale rigenerato è letto dalla tua barra di Resistenza, il resto è stimato.",
@@ -667,6 +673,9 @@ return {
         ["zh-cn"] = "任务总结  |  产生 ~%d  |  恢复 %d  |  浪费 ~%d  |  分享 ~%d  |  效率 ~%d%%",
         ["zh-tw"] = "任務總結  |  產生 ~%d  |  恢復 %d  |  浪費 ~%d  |  分享 ~%d  |  效率 ~%d%%",
     },
+    summary_chat_estimated = {
+        en = "Mission summary  |  Generated ~%d  |  Replenished ~%d  |  Overflowed ~%d  |  Shared ~%d  |  Efficiency ~%d%%",
+    },
     scoreboard_row_generated = {
         en = "Scoreboard row: Generated",
         fr = "Ligne du Scoreboard : Généré",
@@ -710,7 +719,7 @@ return {
         ["zh-tw"] = "Scoreboard 列：恢復",
     },
     scoreboard_row_replenished_tooltip = {
-        en = "Adds the Replenished total as a row in the Scoreboard mod's Defence group. This is the only value read directly from your Toughness bar. Without the Scoreboard mod installed this setting does nothing.",
+        en = "Adds the Replenished total as a row in the Scoreboard mod's Defence group. For Power Overflow it is read directly from your Toughness bar; for Born Leader and Shared Boon it combines visible recovery with inferred recovery when damage masks bar gains. Without the Scoreboard mod installed this setting does nothing.",
         fr = "Ajoute le total Régénéré en tant que ligne du groupe Défense du mod Scoreboard. C'est la seule valeur lue directement sur votre barre de Robustesse. Sans le mod Scoreboard, ce réglage n'a aucun effet.",
         de = "Fügt die Summe Wiederhergestellt als Zeile in der Verteidigungsgruppe der Scoreboard-Mod hinzu. Das ist der einzige Wert, der direkt von deiner Zähigkeitsleiste abgelesen wird. Ohne installierte Scoreboard-Mod hat diese Einstellung keine Wirkung.",
         it = "Aggiunge il totale Rigenerata come riga nel gruppo Difesa della mod Scoreboard. È l'unico valore letto direttamente dalla tua barra di Resistenza. Senza la mod Scoreboard questa impostazione non ha effetto.",
@@ -794,7 +803,7 @@ return {
         ["zh-tw"] = "Scoreboard 列：效率",
     },
     scoreboard_row_efficiency_tooltip = {
-        en = "Adds the share efficiency as a row in the Scoreboard mod's Defence group: the percentage of the Toughness your talent could have offered that actually reached an ally. It falls when you replenish while nobody is in Coherency. Without the Scoreboard mod installed this setting does nothing.",
+        en = "Adds the share efficiency as a row in the Scoreboard mod's Defence group: percentage of shareable Toughness generated while at least one ally was in coherency. Allies at full Toughness still count. Without the Scoreboard mod installed this setting does nothing.",
         fr = "Ajoute l'efficacité de partage en tant que ligne du groupe Défense du mod Scoreboard : le pourcentage de la Robustesse que votre talent aurait pu fournir et qui a réellement atteint un allié. Elle baisse lorsque vous régénérez sans personne en Cohésion. Sans le mod Scoreboard, ce réglage n'a aucun effet.",
         de = "Fügt die Teileffizienz als Zeile in der Verteidigungsgruppe der Scoreboard-Mod hinzu: den Anteil der Zähigkeit, die dein Talent hätte anbieten können und die tatsächlich bei einem Verbündeten ankam. Sie sinkt, wenn du Zähigkeit wiederherstellst, während niemand in Kohärenz ist. Ohne installierte Scoreboard-Mod hat diese Einstellung keine Wirkung.",
         it = "Aggiunge l'efficienza di condivisione come riga nel gruppo Difesa della mod Scoreboard: la percentuale della Resistenza che il tuo talento avrebbe potuto offrire e che ha davvero raggiunto un alleato. Cala quando rigeneri senza nessuno in Coesione. Senza la mod Scoreboard questa impostazione non ha effetto.",
@@ -1234,6 +1243,10 @@ return {
     hud_title_veteran = {
         -- Already localized by the game; DMF falls back to en for all languages.
         en = BORN_LEADER,
+    },
+    hud_title_dauntless = {
+        -- Already localized by the game; DMF falls back to en for all languages.
+        en = SHARED_BOON,
     },
     tier_low = {
         en = "Low",

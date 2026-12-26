@@ -129,7 +129,7 @@ local function _register(pdi)
         },
         values = {
             { field_name = "generated", type = "sum", label = "Generated (~)", visible = true, format = "number" },
-            { field_name = "replenished", type = "sum", label = "Replenished", visible = true, format = "number" },
+            { field_name = "replenished", type = "sum", label = "Replenished (~)", visible = true, format = "number" },
             { field_name = "overflowed", type = "sum", label = "Overflowed (~)", visible = true, format = "number" },
             { field_name = "shared_per_ally", type = "sum", label = "Shared per ally (~)", visible = true, format = "number" },
             { field_name = "shared_all_allies", type = "sum", label = "Shared, all allies (~)", visible = true, format = "number" },

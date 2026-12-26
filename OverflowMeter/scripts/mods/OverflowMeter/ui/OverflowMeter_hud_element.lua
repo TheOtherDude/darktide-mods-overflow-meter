@@ -23,11 +23,16 @@ local Estimator = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/Overfl
 local Geometry = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_gauge_geometry")
 local Stats = mod._stats
 local Snapshot = mod._snapshot
+local Recovery = mod._recovery
+local Reconciler = mod._reconciler
+local ExternalRecovery = mod._external_recovery
 
 local Color = Color
 local ScriptUnit = ScriptUnit
 local math_abs = math.abs
 local math_floor = math.floor
+local math_max = math.max
+local math_min = math.min
 local pairs = pairs
 local string_format = string.format
 local table_clear = table.clear
@@ -45,9 +50,9 @@ local table_clear = table.clear
 -- full means 99.9 % Toughness, and an ally misses Toughness above half a point of damage.
 local GUARD_INTERVAL = 1
 local SAMPLE_INTERVAL = 0.25
+local MAX_SAMPLE_DT = 1
 local FULL_TOUGHNESS_EPSILON = 0.999
 local MISSING_TOUGHNESS_EPSILON = 0.5
-local ARCHETYPE_VETERAN = "veteran"
 
 --- Supported archetypes: the sharing talent's buff template, its id in the profile's talents, the
 -- meter title and the burst flash text.
@@ -63,6 +68,11 @@ local ARCHETYPES = {
         talent_id = "veteran_allies_in_coherency_share_toughness_gain",
         title_key = "hud_title_veteran",
         burst_key = "ctx_burst_share"
+    },
+    dauntless = {
+        talent_buff = "dauntless_passive_toughness_sharing",
+        talent_id = "dauntless_passive_toughness_sharing",
+        title_key = "hud_title_dauntless"
     },
 }
 
@@ -210,6 +220,60 @@ local function _gradient_rgb(t)
     end
 
     return { math_floor(_lerp(c0[1], c1[1], local_t) + 0.5), math_floor(_lerp(c0[2], c1[2], local_t) + 0.5), math_floor(_lerp(c0[3], c1[3], local_t) + 0.5) }
+end
+
+local function _external_wanted(sample, prefix, max_toughness, replenish_multiplier)
+    -- Percentage/flat and modified/unmodified calls are distinct in the game API.
+    return (sample[prefix .. "fraction"] or 0) * max_toughness * replenish_multiplier
+        + (sample[prefix .. "ignore_fraction"] or 0) * max_toughness
+        + (sample[prefix .. "flat"] or 0) * replenish_multiplier
+        + (sample[prefix .. "ignore_flat"] or 0)
+end
+
+local function _gameplay_time()
+    local time_manager = Managers and Managers.time
+
+    if time_manager and time_manager.has_timer and time_manager:has_timer("gameplay") then
+        return time_manager:time("gameplay")
+    end
+
+    return 0
+end
+
+local function _clear_array(t)
+    for i = #t, 1, -1 do
+        t[i] = nil
+    end
+end
+
+local function _refresh_live_context(ctx)
+    local player_unit = ctx.unit
+
+    if not player_unit or not ALIVE[player_unit] then
+        return false
+    end
+
+    local buff_extension = ScriptUnit.has_extension(player_unit, "buff_system")
+    local toughness_extension = ScriptUnit.has_extension(player_unit, "toughness_system")
+    local talent_extension = ScriptUnit.has_extension(player_unit, "talent_system")
+    local ability_extension = ScriptUnit.has_extension(player_unit, "ability_system")
+
+    if not buff_extension
+        or not toughness_extension
+        or buff_extension ~= ctx.buff_extension
+        or toughness_extension ~= ctx.toughness_extension
+        or talent_extension ~= ctx.talent_extension
+        or ability_extension ~= ctx.ability_extension
+    then
+        return false
+    end
+
+    ctx.buff_extension = buff_extension
+    ctx.toughness_extension = toughness_extension
+    ctx.talent_extension = talent_extension
+    ctx.ability_extension = ability_extension
+
+    return true
 end
 
 --- Precomputed lit colour of each segment.
@@ -421,6 +485,7 @@ HudElementOverflowMeter.init = function (self, parent, draw_layer, start_scale)
     self._ui_throttle_exempt = true
 
     self._estimator = Estimator.new()
+    self._reconciler = Reconciler.new()
     self._ctx = { buffs_by_name = {} }
     self._loc = {}
     self._supported = false
@@ -429,10 +494,26 @@ HudElementOverflowMeter.init = function (self, parent, draw_layer, start_scale)
     self._pulses = nil
     self._last_toughness_damage = nil
     self._last_max_toughness = nil
+    self._frame_toughness_damage = nil
+    self._frame_max_toughness = nil
+    self._frame_peak_deficit = nil
+    self._frame_max_changed = false
+    self._saw_deficit_since_sample = false
+    self._observed_gains = {}
+    self._frame_cont_integrated = false
+    self._frame_cont_points = 0
+    self._frame_cont_full_points = 0
+    self._frame_cont_with_ally = 0
+    self._frame_cont_ally_sum = 0
+    self._continuous_input = {}
+    self._was_full = false
+    self._discrete_events = {}
+    self._multi_sharer_unexplained_fill = 0
     self._burst_flash_remaining = 0
     self._burst_flash_amount = 0
     self._guard_timer = 0
     self._sample_timer = 0
+    self._sample_elapsed = 0
     self._opacity = 1
     self._force_refresh = true
     self._summary_shown = false
@@ -497,9 +578,7 @@ HudElementOverflowMeter.update = function (self, dt, t, ui_renderer, render_sett
         mod._reset_requested = false
 
         self._estimator:reset()
-
-        self._last_toughness_damage = nil
-        self._burst_flash_remaining = 0
+        self:_reset_sampling_baseline()
 
         self._guard_timer = 0
         self._force_refresh = true
@@ -526,6 +605,7 @@ HudElementOverflowMeter.update = function (self, dt, t, ui_renderer, render_sett
 
             if supported then
                 self._sample_timer = 0
+                self._sample_elapsed = 0
                 self._force_refresh = true
             else
                 self:_reset_display()
@@ -552,12 +632,24 @@ HudElementOverflowMeter.update = function (self, dt, t, ui_renderer, render_sett
         return
     end
 
+    self:_observe_frame_bar_gain(dt)
+
+    self._sample_elapsed = self._sample_elapsed + dt
     self._sample_timer = self._sample_timer - dt
 
     if self._sample_timer <= 0 then
-        self._sample_timer = SAMPLE_INTERVAL
+        local sample_dt = self._sample_elapsed
 
-        self:_sample()
+        if sample_dt <= 0 then
+            sample_dt = SAMPLE_INTERVAL
+        elseif sample_dt > MAX_SAMPLE_DT then
+            sample_dt = MAX_SAMPLE_DT
+        end
+
+        self._sample_timer = SAMPLE_INTERVAL
+        self._sample_elapsed = 0
+
+        self:_sample(sample_dt)
         self:_refresh_display(settings)
     end
 end
@@ -687,20 +779,185 @@ HudElementOverflowMeter._check_supported = function (self, settings)
         return false
     end
 
+    local prev_unit = self._ctx.unit
+    local prev_buff_extension = self._ctx.buff_extension
+    local prev_toughness_extension = self._ctx.toughness_extension
+
     self:_set_archetype(archetype)
 
     local ctx = self._ctx
+
+    if prev_unit ~= player_unit
+        or prev_buff_extension ~= buff_extension
+        or prev_toughness_extension ~= toughness_extension
+    then
+        self:_reset_sampling_baseline()
+    end
 
     ctx.unit = player_unit
     ctx.buff_extension = buff_extension
     ctx.toughness_extension = toughness_extension
     ctx.talent_extension = talent_extension
     ctx.ability_extension = ScriptUnit.has_extension(player_unit, "ability_system")
-    ctx.coherency_extension = ScriptUnit.has_extension(player_unit, "coherency_system")
 
     self._pulses.set_context(player_unit, buff_extension, toughness_extension, talent_extension)
 
     return true
+end
+
+HudElementOverflowMeter._reset_sampling_baseline = function (self)
+    self._reconciler:reset()
+    self._last_toughness_damage = nil
+    self._last_max_toughness = nil
+    self._frame_toughness_damage = nil
+    self._frame_max_toughness = nil
+    self._frame_peak_deficit = nil
+    self._frame_max_changed = false
+    self._saw_deficit_since_sample = false
+    _clear_array(self._observed_gains)
+    self._frame_cont_integrated = false
+    self._frame_cont_points = 0
+    self._frame_cont_full_points = 0
+    self._frame_cont_with_ally = 0
+    self._frame_cont_ally_sum = 0
+    self._was_full = false
+    self._sample_elapsed = 0
+    self._burst_flash_remaining = 0
+    mod._bar_epoch = (mod._bar_epoch or 0) + 1
+    mod._max_epoch = (mod._max_epoch or 0) + 1
+end
+
+HudElementOverflowMeter._observe_frame_bar_gain = function (self, dt)
+    local ctx = self._ctx
+    local unit = ctx.unit
+
+    if not unit or not ALIVE[unit] then
+        return
+    end
+
+    local live_toughness_ext = ScriptUnit.has_extension(unit, "toughness_system")
+    local live_buff_ext = ScriptUnit.has_extension(unit, "buff_system")
+
+    if not live_toughness_ext
+        or not live_buff_ext
+        or live_toughness_ext ~= ctx.toughness_extension
+        or live_buff_ext ~= ctx.buff_extension
+    then
+        if self:_check_supported(mod._settings) then
+            ctx = self._ctx
+            live_toughness_ext = ctx.toughness_extension
+            live_buff_ext = ctx.buff_extension
+        else
+            self._supported = false
+            self._guard_timer = 0
+            self:_reset_display()
+
+            return
+        end
+    end
+
+    local curr_damage = live_toughness_ext:toughness_damage()
+    local curr_max = live_toughness_ext:max_toughness()
+    local curr_is_full = live_toughness_ext:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
+    local prev_damage = self._frame_toughness_damage
+    local prev_max = self._frame_max_toughness
+    local cached_allies = nil
+
+    if not curr_is_full then
+        self._saw_deficit_since_sample = true
+    end
+
+    if prev_max ~= nil then
+        if prev_max ~= curr_max then
+            -- Skip the max-transition delta itself (e.g. bonus expiry shifting deficit),
+            -- advance the max-Toughness period ID, and preserve earlier/later same-max gains.
+            self._frame_max_changed = true
+            self._frame_peak_deficit = math_max(self._frame_peak_deficit or 0, curr_damage)
+            mod._bar_epoch = (mod._bar_epoch or 0) + 1
+            mod._max_epoch = (mod._max_epoch or 0) + 1
+        elseif prev_damage ~= nil then
+            if curr_damage ~= prev_damage then
+                mod._bar_epoch = (mod._bar_epoch or 0) + 1
+            end
+
+            if curr_damage < prev_damage then
+                cached_allies = self:_count_allies()
+
+                self._observed_gains[#self._observed_gains + 1] = {
+                    amount = prev_damage - curr_damage,
+                    t = _gameplay_time(),
+                    allies = cached_allies,
+                    post_full = curr_is_full,
+                    max_epoch = mod._max_epoch,
+                    max_toughness = curr_max,
+                }
+            end
+
+            if self._frame_peak_deficit == nil or curr_damage > self._frame_peak_deficit then
+                self._frame_peak_deficit = curr_damage
+            end
+        end
+    else
+        self._frame_peak_deficit = curr_damage
+    end
+
+    -- Observe per-frame external ability transitions (Voltaic Restoration charges,
+    -- Bolstering Prayer onset/ticks) on the exact frame they become visible, and
+    -- compute external continuous recovery in the same single player/buff pass.
+    local need_continuous = dt and dt > 0 and self._sources and not self._sources.continuous_when_full
+    local ext_cont_rate = 0
+
+    if dt and dt > 0 and ExternalRecovery.observe_frame then
+        ext_cont_rate = ExternalRecovery.observe_frame(ctx, need_continuous) or 0
+    end
+
+    -- Per-frame integration of continuous over-time recovery for always-share
+    -- archetypes so buffs starting or ending mid-sample are integrated over exact
+    -- active frame time rather than the full 0.25s sample interval.
+    if need_continuous then
+        local frame_dt = math_min(dt, MAX_SAMPLE_DT)
+        local pulses = self._pulses
+        local cont_rate = (pulses and pulses.active_continuous_fraction and pulses.active_continuous_fraction(ctx) or 0)
+            + ext_cont_rate
+
+        self._frame_cont_integrated = true
+
+        if cont_rate > 0 and curr_max > 0 then
+            local replenish_multiplier = 1
+            local stat_buffs = live_buff_ext.stat_buffs and live_buff_ext:stat_buffs()
+
+            if stat_buffs then
+                replenish_multiplier = (stat_buffs.toughness_replenish_modifier or 1) * (stat_buffs.toughness_replenish_multiplier or 1)
+            end
+
+            local pts = cont_rate * curr_max * replenish_multiplier * frame_dt
+
+            if pts > 0 then
+                if curr_is_full then
+                    local effective_prev_dmg = (prev_max == curr_max and prev_damage ~= nil) and prev_damage or 0
+                    local fill_part = math_min(pts, effective_prev_dmg)
+                    local ov_part = pts - fill_part
+
+                    self._frame_cont_points = self._frame_cont_points + fill_part
+                    self._frame_cont_full_points = self._frame_cont_full_points + ov_part
+                else
+                    self._frame_cont_points = self._frame_cont_points + pts
+                end
+
+                if cached_allies == nil then
+                    cached_allies = self:_count_allies()
+                end
+
+                if cached_allies > 0 then
+                    self._frame_cont_with_ally = self._frame_cont_with_ally + pts
+                    self._frame_cont_ally_sum = self._frame_cont_ally_sum + pts * cached_allies
+                end
+            end
+        end
+    end
+
+    self._frame_toughness_damage = curr_damage
+    self._frame_max_toughness = curr_max
 end
 
 --- Switches to an archetype's sources, pulses, estimator mode, statistics context and texts.
@@ -716,8 +973,8 @@ HudElementOverflowMeter._set_archetype = function (self, archetype)
     self._archetype = archetype
     self._sources = mod._sources_by_archetype[archetype]
     self._pulses = mod._pulses_by_archetype[archetype]
-    self._last_toughness_damage = nil
-    self._burst_flash_remaining = 0
+
+    self:_reset_sampling_baseline()
 
     local sources = self._sources
 
@@ -741,13 +998,13 @@ end
 HudElementOverflowMeter._count_allies = function (self)
     local allies = 0
     local allies_missing = 0
-    local coherency_extension = self._ctx.coherency_extension
+    local player_unit = self._ctx.unit
 
-    if coherency_extension and coherency_extension.in_coherence_units then
-        local units_in_coherency = coherency_extension:in_coherence_units()
+    if player_unit and ALIVE[player_unit] then
+        local coherency_extension = ScriptUnit.has_extension(player_unit, "coherency_system")
+        local units_in_coherency = coherency_extension and coherency_extension:in_coherence_units()
 
         if units_in_coherency then
-            local player_unit = self._ctx.unit
             local alive_units = ALIVE
 
             for coherency_unit in pairs(units_in_coherency) do
@@ -798,10 +1055,13 @@ end
 -- number: burst_share Toughness each ally gets from the burst, 0 for none
 -- int: allies allies in Coherency
 -- int: ally_multiplier allies counted by the rate display (all of them, or 1 per ally)
-HudElementOverflowMeter._update_burst_flash = function (self, burst_share, allies, ally_multiplier)
+-- ?number: sample_dt elapsed duration of the current sample
+HudElementOverflowMeter._update_burst_flash = function (self, burst_share, allies, ally_multiplier, sample_dt)
+    local dt = sample_dt and sample_dt > 0 and sample_dt or SAMPLE_INTERVAL
+
     if burst_share > 0 then
         if allies > 0 then
-            self._estimator:register_burst(burst_share * ally_multiplier / SAMPLE_INTERVAL)
+            self._estimator:register_burst(burst_share * ally_multiplier / dt)
         end
 
         self._burst_flash_amount = burst_share
@@ -811,20 +1071,32 @@ HudElementOverflowMeter._update_burst_flash = function (self, burst_share, allie
     end
 end
 
---- Takes one Power Overflow sample, or hands over to `_sample_veteran` for a Veteran.
+--- Takes one Power Overflow sample, or hands over to `_sample_always_share` for Born Leader / Shared Boon.
 -- Power Overflow shares 25 % of what is replenished at full. The continuous rate is the sum of the
--- active adapters, scaled by the replenish stat buffs; it counts only at full. Pulses that landed
--- at full add a one-sample spike and a Voltaic Overcharge restore a burst flash. The statistics
--- get the bar gain, the overflow (pulse overflow plus the continuous amount at full) and the
--- shareable amount.
-HudElementOverflowMeter._sample = function (self)
-    if self._archetype == ARCHETYPE_VETERAN then
-        self:_sample_veteran()
+-- active adapters plus external ally recovery, scaled by the replenish stat buffs; it counts only
+-- at full. Pulses that landed at full add a one-sample spike and a Voltaic Overcharge restore a
+-- burst flash. The statistics get the bar gain, the overflow (pulse overflow plus external full-bar
+-- recovery plus the continuous amount at full) and the shareable amount.
+HudElementOverflowMeter._sample = function (self, sample_dt)
+    sample_dt = sample_dt and sample_dt > 0 and sample_dt or SAMPLE_INTERVAL
+
+    local ctx = self._ctx
+
+    if not _refresh_live_context(ctx) then
+        self._supported = false
+        self._guard_timer = 0
+
+        self:_reset_display()
 
         return
     end
 
-    local ctx = self._ctx
+    if not self._sources.continuous_when_full then
+        self:_sample_always_share(sample_dt)
+
+        return
+    end
+
     local sources = self._sources
     local pulses = self._pulses
     local buffs_by_name = ctx.buffs_by_name
@@ -849,18 +1121,42 @@ HudElementOverflowMeter._sample = function (self)
 
     local toughness_extension = ctx.toughness_extension
     local max_toughness = toughness_extension:max_toughness()
+    local toughness_damage = toughness_extension:toughness_damage()
     local is_full = toughness_extension:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
-    local bar_gain = self:_consume_bar_gain(toughness_extension:toughness_damage(), max_toughness)
+    local sustained_full = self._was_full and is_full and not self._saw_deficit_since_sample
+    local external = ExternalRecovery.sample(ctx, is_full, sustained_full)
+    local bar_gain = self:_consume_bar_gain(toughness_damage, max_toughness)
+
+    if #self._observed_gains > 0 then
+        local frame_gain = 0
+
+        for i = 1, #self._observed_gains do
+            frame_gain = frame_gain + self._observed_gains[i].amount
+        end
+
+        if frame_gain > bar_gain then
+            bar_gain = frame_gain
+        end
+    end
+
+    self._was_full = is_full
+    self._saw_deficit_since_sample = false
+    self._frame_max_changed = false
+    self._frame_peak_deficit = toughness_damage
+    _clear_array(self._observed_gains)
+
     local adapters = sources.adapters
     local total_rate = 0
 
     for i = 1, #adapters do
         local adapter = adapters[i]
 
-        if adapter.is_active(ctx) then
+        if adapter.is_active(ctx) and Recovery.is_allowed(ctx, adapter.recovery_reason) then
             total_rate = total_rate + adapter.estimate_per_second(ctx)
         end
     end
+
+    total_rate = total_rate + external.continuous_fraction
 
     local replenish_multiplier = 1
     local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
@@ -881,25 +1177,32 @@ HudElementOverflowMeter._sample = function (self)
     end
 
     local pending_pulse_fraction = pulses.consume()
+    local external_full_wanted = _external_wanted(external, "full_", max_toughness, replenish_multiplier)
     local pulse_offered_per_second = 0
 
-    if pending_pulse_fraction > 0 and allies > 0 then
-        pulse_offered_per_second = pending_pulse_fraction * max_toughness * sources.share_fraction * ally_multiplier / SAMPLE_INTERVAL
+    if allies > 0 then
+        pulse_offered_per_second = (pending_pulse_fraction * max_toughness + external_full_wanted)
+            * sources.share_fraction
+            * ally_multiplier
+            / sample_dt
     end
 
-    local pending_burst_fraction = pulses.consume_burst_fraction()
+    local pending_burst_fraction = pulses.consume_burst_fraction and pulses.consume_burst_fraction() or 0
 
-    self:_update_burst_flash(pending_burst_fraction * max_toughness * sources.share_fraction, allies, ally_multiplier)
+    self:_update_burst_flash(pending_burst_fraction * max_toughness * sources.share_fraction, allies, ally_multiplier, sample_dt)
 
-    local nominal_ceiling = sources.available_max_fraction(ctx) * max_toughness * sources.share_fraction * ally_multiplier
+    local nominal_ceiling = (sources.available_max_fraction(ctx) + external.continuous_fraction)
+        * max_toughness
+        * sources.share_fraction
+        * ally_multiplier
 
     self._estimator:sample(is_full, total_rate > 0, share_per_ally_per_second * ally_multiplier, pulse_offered_per_second, nominal_ceiling, allies, allies_missing)
 
-    local stats_overflow = pulses.consume_overflow()
-    local stats_shareable = (pending_pulse_fraction + pending_burst_fraction) * max_toughness
+    local stats_overflow = pulses.consume_overflow() + external_full_wanted
+    local stats_shareable = (pending_pulse_fraction + pending_burst_fraction) * max_toughness + external_full_wanted
 
     if is_full and total_rate > 0 then
-        local continuous_amount = total_rate * max_toughness * replenish_multiplier * SAMPLE_INTERVAL
+        local continuous_amount = total_rate * max_toughness * replenish_multiplier * sample_dt
 
         stats_overflow = stats_overflow + continuous_amount
         stats_shareable = stats_shareable + continuous_amount
@@ -908,12 +1211,11 @@ HudElementOverflowMeter._sample = function (self)
     Stats.add_event(bar_gain, stats_overflow, stats_shareable, allies)
 end
 
---- Takes one Born Leader sample.
--- Born Leader shares 20 % of every replenish. Below full the bar gain is the continuous rate,
--- which already covers every source; at full the modelled regeneration takes its place, scaled
--- by the replenish stat buffs. Pulses add their clamped excess, and Voice of Command or
--- Infiltrate a burst flash. Everything generated (bar gain plus overflow) is shareable.
-HudElementOverflowMeter._sample_veteran = function (self)
+--- Takes one always-share sample (Veteran Born Leader or Sister Shared Boon).
+-- Reconciles per-frame observed Toughness bar gains with discrete events and integrated continuous
+-- regeneration so replenished, overflowed, and shared totals stay accurate across both full-bar
+-- and partial-bar frames.
+HudElementOverflowMeter._sample_always_share = function (self, sample_dt)
     local ctx = self._ctx
     local sources = self._sources
     local pulses = self._pulses
@@ -922,10 +1224,89 @@ HudElementOverflowMeter._sample_veteran = function (self)
     local max_toughness = toughness_extension:max_toughness()
     local toughness_damage = toughness_extension:toughness_damage()
     local is_full = toughness_extension:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
+    local sustained_full = self._was_full and is_full and not self._saw_deficit_since_sample
+    local now = _gameplay_time()
+    local external = ExternalRecovery.sample(ctx, is_full, sustained_full)
     local share_fraction = sources.share_fraction
-    local bar_gain = self:_consume_bar_gain(toughness_damage, max_toughness)
+
+    if pulses.sample_interval_ticks then
+        pulses.sample_interval_ticks(ctx, sustained_full, now)
+    end
+
+    local events = self._discrete_events
+
+    _clear_array(events)
+
+    if pulses.consume_events then
+        pulses.consume_events(events)
+    end
+
+    local external_events = external.discrete_events
+
+    if external_events then
+        for i = 1, #external_events do
+            events[#events + 1] = external_events[i]
+        end
+    end
+
+    local replenish_multiplier = 1
+    local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
+
+    if stat_buffs then
+        replenish_multiplier = (stat_buffs.toughness_replenish_modifier or 1) * (stat_buffs.toughness_replenish_multiplier or 1)
+    end
+
+    local continuous_input
+
+    if self._frame_cont_integrated then
+        continuous_input = self._continuous_input
+        continuous_input.points = self._frame_cont_points
+        continuous_input.full_points = self._frame_cont_full_points
+        continuous_input.with_ally = self._frame_cont_with_ally
+        continuous_input.ally_sum = self._frame_cont_ally_sum
+    else
+        local continuous_fraction = pulses.active_continuous_fraction(ctx) + external.continuous_fraction
+
+        continuous_input = continuous_fraction > 0
+            and (continuous_fraction * max_toughness * replenish_multiplier * sample_dt)
+            or 0
+    end
 
     local allies, allies_missing = self:_count_allies()
+    local prev_deficit = self._last_toughness_damage
+    local max_changed = self._frame_max_changed
+        or (self._last_max_toughness ~= nil and self._last_max_toughness ~= max_toughness)
+
+    local replenished, overflowed, shareable, unexplained_fill, shareable_with_ally, shareable_ally_sum = self._reconciler:sample(
+        now,
+        prev_deficit,
+        toughness_damage,
+        max_changed,
+        is_full,
+        self._observed_gains,
+        self._frame_peak_deficit,
+        events,
+        continuous_input,
+        allies
+    )
+
+    self._last_toughness_damage = toughness_damage
+    self._last_max_toughness = max_toughness
+    self._was_full = is_full
+    self._saw_deficit_since_sample = false
+    self._frame_max_changed = false
+    self._frame_peak_deficit = toughness_damage
+    self._frame_cont_integrated = false
+    self._frame_cont_points = 0
+    self._frame_cont_full_points = 0
+    self._frame_cont_with_ally = 0
+    self._frame_cont_ally_sum = 0
+    _clear_array(self._observed_gains)
+
+    if unexplained_fill > 0 and ExternalRecovery.has_peer_sharer and ExternalRecovery.has_peer_sharer() then
+        self._multi_sharer_unexplained_fill = self._multi_sharer_unexplained_fill + unexplained_fill
+    end
+
     local ally_multiplier
 
     if self._rate_mode_total then
@@ -934,51 +1315,25 @@ HudElementOverflowMeter._sample_veteran = function (self)
         ally_multiplier = allies > 0 and 1 or 0
     end
 
-    local continuous_offered_per_second = 0
+    local burst_share = pulses.consume_burst and pulses.consume_burst() or 0
 
-    if bar_gain > 0 and allies > 0 then
-        continuous_offered_per_second = share_fraction * bar_gain * ally_multiplier / SAMPLE_INTERVAL
-    end
+    self:_update_burst_flash(burst_share, allies, ally_multiplier, sample_dt)
 
-    local pending_excess = pulses.consume()
-    local pulse_offered_per_second = 0
+    local offered_points = self._rate_mode_total and shareable_ally_sum or shareable_with_ally
+    local offered_per_second = offered_points > 0
+        and (offered_points * share_fraction / sample_dt)
+        or 0
 
-    if pending_excess > 0 and allies > 0 then
-        pulse_offered_per_second = share_fraction * pending_excess * ally_multiplier / SAMPLE_INTERVAL
-    end
+    local nominal_ceiling = (sources.available_max_fraction(ctx) + external.continuous_fraction)
+        * max_toughness
+        * share_fraction
+        * ally_multiplier
 
-    local continuous_overflow = 0
+    -- Pass the unified reconciled offer through the always-counted channel so HUD
+    -- and Summary stay identical on final fills, group pulses, and multi-pulse frames.
+    self._estimator:sample(is_full, shareable > 0, 0, offered_per_second, nominal_ceiling, allies, allies_missing)
 
-    if is_full then
-        local continuous_fraction = pulses.active_continuous_fraction()
-
-        if continuous_fraction > 0 then
-            local replenish_multiplier = 1
-            local stat_buffs = buff_extension.stat_buffs and buff_extension:stat_buffs()
-
-            if stat_buffs then
-                replenish_multiplier = (stat_buffs.toughness_replenish_modifier or 1) * (stat_buffs.toughness_replenish_multiplier or 1)
-            end
-
-            local continuous_per_second = continuous_fraction * max_toughness * replenish_multiplier
-
-            continuous_overflow = continuous_per_second * SAMPLE_INTERVAL
-
-            if allies > 0 then
-                pulse_offered_per_second = pulse_offered_per_second + share_fraction * continuous_per_second * ally_multiplier
-            end
-        end
-    end
-
-    self:_update_burst_flash(pulses.consume_burst(), allies, ally_multiplier)
-
-    local nominal_ceiling = sources.available_max_fraction(ctx) * max_toughness * share_fraction * ally_multiplier
-
-    self._estimator:sample(is_full, bar_gain > 0, continuous_offered_per_second, pulse_offered_per_second, nominal_ceiling, allies, allies_missing)
-
-    local stats_overflow = pending_excess + continuous_overflow + pulses.consume_burst_overflow()
-
-    Stats.add_event(bar_gain, stats_overflow, bar_gain + stats_overflow, allies)
+    Stats.add_reconciled_event(replenished, overflowed, shareable, shareable_with_ally, shareable_ally_sum)
 end
 
 -- ----------------------------------------------------------------------------
@@ -1253,9 +1608,10 @@ HudElementOverflowMeter._refresh_summary = function (self, settings)
     end
 
     local shared = self._rate_mode_total and Stats.shared_total or Stats.shared
+    local replenished_prefix = (self._sources and not self._sources.continuous_when_full) and ESTIMATE_PREFIX or ""
 
     dirty = self:_set_summary_value(1, ESTIMATE_PREFIX .. string_format("%d", math_floor(Stats.generated + 0.5))) or dirty
-    dirty = self:_set_summary_value(2, string_format("%d", math_floor(Stats.replenished + 0.5))) or dirty
+    dirty = self:_set_summary_value(2, replenished_prefix .. string_format("%d", math_floor(Stats.replenished + 0.5))) or dirty
     dirty = self:_set_summary_value(3, ESTIMATE_PREFIX .. string_format("%d", math_floor(Stats.overflowed + 0.5))) or dirty
     dirty = self:_set_summary_value(4, ESTIMATE_PREFIX .. string_format("%d", math_floor(shared + 0.5))) or dirty
     dirty = self:_set_summary_value(5, ESTIMATE_PREFIX .. string_format("%d%%", math_floor(Stats.efficiency() * 100 + 0.5))) or dirty
@@ -1330,8 +1686,7 @@ HudElementOverflowMeter._reset_display = function (self)
     self._estimator:reset()
     mod._disable_all_pulses()
 
-    self._last_toughness_damage = nil
-    self._burst_flash_remaining = 0
+    self:_reset_sampling_baseline()
 
     self:_clear_render_cache()
 

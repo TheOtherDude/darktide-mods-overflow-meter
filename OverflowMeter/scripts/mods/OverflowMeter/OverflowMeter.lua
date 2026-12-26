@@ -186,22 +186,47 @@ end
 -- Loaded in dependency order: the pulse modules read their sources from `mod`, and the
 -- snapshot reads the statistics.
 mod._stats = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_stats")
+mod._recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_recovery")
+mod._reconciler = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_reconciler")
+mod._external_recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_external_recovery")
 mod._sources = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources")
 mod._pulses = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_pulses")
 mod._sources_veteran = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources_veteran")
 mod._pulses_veteran = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_pulses_veteran")
+mod._sources_dauntless = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources_dauntless")
+mod._pulses_dauntless = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_pulses_dauntless")
 
---- Source models by archetype name, as returned by `player:archetype_name()` (Skitarii is `cryptic`).
+--- Source models by archetype name, as returned by `player:archetype_name()` (Skitarii is `cryptic`, Sister is `dauntless`).
 mod._sources_by_archetype = {
     cryptic = mod._sources,
-    veteran = mod._sources_veteran
+    veteran = mod._sources_veteran,
+    dauntless = mod._sources_dauntless
 }
 
 --- Pulse modules by archetype name; the HUD element enables the one for the local player.
 mod._pulses_by_archetype = {
     cryptic = mod._pulses,
-    veteran = mod._pulses_veteran
+    veteran = mod._pulses_veteran,
+    dauntless = mod._pulses_dauntless
 }
+
+local PULSES_LIST = {
+    mod._pulses,
+    mod._pulses_veteran,
+    mod._pulses_dauntless
+}
+
+local function _active_pulses()
+    for i = 1, #PULSES_LIST do
+        local pulses = PULSES_LIST[i]
+
+        if pulses and pulses.enabled then
+            return pulses
+        end
+    end
+
+    return nil
+end
 
 mod._snapshot = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/integrations/OverflowMeter_snapshot")
 
@@ -225,33 +250,47 @@ mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/integrations/OverflowMet
 -- A proc buff became active (weapon blessing procs). Dispatched to the enabled pulse module,
 -- which checks the buff extension and template itself.
 mod:hook_safe(CLASS.PlayerUnitBuffExtension, "_set_proc_active_start_time", function (self, index, activation_time, skip_send_active_time_rpc)
-    local pulses = mod._pulses
+    local pulses = _active_pulses()
 
-    if not pulses.enabled then
-        pulses = mod._pulses_veteran
-
-        if not pulses.enabled then
-            return
-        end
+    if not pulses then
+        return
     end
 
     pulses.on_proc_active(self, index)
 end)
 
 -- A local attack report (a hit, a kill, or the local player being hit). Dispatched to the
--- enabled pulse module.
+-- external recovery tracker and the enabled pulse module.
 mod:hook_safe(CLASS.AttackReportManager, "add_attack_result", function (self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
-    local pulses = mod._pulses
+    mod._external_recovery.on_attack_result(attacked_unit, attacking_unit, attack_result)
 
-    if not pulses.enabled then
-        pulses = mod._pulses_veteran
+    local pulses = _active_pulses()
 
-        if not pulses.enabled then
-            return
-        end
+    if not pulses then
+        return
     end
 
     pulses.on_attack_result(damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
+end)
+
+-- Snapshot holy/burning stacks right before set_unit_local strips non-keep_on_death
+-- buffs from dying minions on clients (fast early-out when no Radiance talent is active).
+if CLASS and CLASS.BuffExtensionBase then
+    mod:hook(CLASS.BuffExtensionBase, "set_unit_local", function (func, self)
+        mod._external_recovery.on_minion_set_unit_local(self)
+
+        return func(self)
+    end)
+end
+
+-- Timed recipient buffs are the only exact client signal for some server-selected
+-- recovery targets. Both first application and max-stack refresh must be observed.
+mod:hook_safe(CLASS.PlayerUnitBuffExtension, "rpc_add_buff", function (self, channel_id, game_object_id, buff_template_id)
+    mod._external_recovery.on_buff_added(self, buff_template_id)
+end)
+
+mod:hook_safe(CLASS.PlayerUnitBuffExtension, "rpc_buff_set_start_time", function (self, channel_id, game_object_id, server_index)
+    mod._external_recovery.on_buff_start_time(self, server_index)
 end)
 
 -- ----------------------------------------------------------------------------
@@ -268,6 +307,8 @@ local function disable_all_pulses()
             pulses.disable()
         end
     end
+
+    mod._external_recovery.disable()
 end
 
 mod._disable_all_pulses = disable_all_pulses
@@ -311,8 +352,10 @@ local function echo_mission_summary()
     mod._summary_echoed = true
 
     local shared = settings.rate_mode ~= "per_ally" and stats.shared_total or stats.shared
+    local sources = stats.archetype and mod._sources_by_archetype and mod._sources_by_archetype[stats.archetype]
+    local chat_key = (sources and not sources.continuous_when_full) and "summary_chat_estimated" or "summary_chat"
     local message = mod:localize(
-        "summary_chat",
+        chat_key,
         math_floor(stats.generated + 0.5),
         math_floor(stats.replenished + 0.5),
         math_floor(stats.overflowed + 0.5),
@@ -376,6 +419,7 @@ end
 mod.on_unload = function ()
     mod._share.teardown()
     mod._snapshot.teardown()
+    mod._external_recovery.disable()
 end
 
 --- Keybind callback of `Show summary (hold)`.

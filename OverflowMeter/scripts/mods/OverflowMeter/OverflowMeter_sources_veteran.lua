@@ -58,6 +58,7 @@ local target_down_max_stacks = focus_target_settings.max_stacks_talent or focus_
 --- Talent buff templates; a buff template tier above 0 means the build has the talent.
 local OUT_FOR_BLOOD_BUFF_NAME = "veteran_all_kills_replenish_bonus_toughness"
 local CONFIRMED_KILL_BUFF_NAME = "veteran_toughness_on_elite_kill"
+local CONFIRMED_KILL_EFFECT_BUFF_NAME = "veteran_toughness_on_elite_kill_effect"
 local EXHILARATING_BUFF_NAME = "veteran_ranged_weakspot_toughness_recovery"
 local CATCH_A_BREATH_BUFF_NAME = "veteran_toughness_regen_out_of_melee"
 
@@ -71,6 +72,14 @@ local STANCE_REFRESH_RULE = "veteran_combat_ability_outlined_kills_extends_durat
 local ON_YOUR_TOES_RULE = "veteran_weapon_switch_replenish_toughness"
 local TARGET_DOWN_RULE = "veteran_improved_tag_dead_bonus"
 local TARGET_DOWN_TAG_NAME = "enemy_over_here_veteran"
+
+--- Momentum blessings: read tier override `buff_data.replenish_percentage` with `ignore_stat_buffs = false`.
+-- Never fall back to the generic 0.5 base template default.
+local MULTI_HIT_TOUGHNESS_TEMPLATES = {
+    weapon_trait_bespoke_chainsword_2h_p1_toughness_recovery_on_multiple_hits = true,
+    weapon_trait_bespoke_forcesword_2h_p1_toughness_recovery_on_multiple_hits = true,
+    weapon_trait_bespoke_thunderhammer_2h_p1_toughness_recovery_on_multiple_hits = true,
+}
 
 --- Weapon blessing proc buffs that restore a fixed percentage of Toughness, grouped by trigger.
 -- A deliberate superset: a template for a weapon the Veteran cannot equip simply never procs.
@@ -99,9 +108,6 @@ local WEAPON_TOUGHNESS_PROC_TEMPLATES = {
     weapon_trait_bespoke_shotgun_p3_toughness_on_close_range_kills = true,
     weapon_trait_bespoke_shotgun_p3_toughness_on_elite_kills = true,
     -- Melee specials / chained hits
-    weapon_trait_bespoke_chainsword_2h_p1_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_forcesword_2h_p1_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_thunderhammer_2h_p1_toughness_recovery_on_multiple_hits = true,
     weapon_trait_bespoke_bespoke_powersword_p2_regain_toughness_on_multiple_hits_by_weapon_special = true,
     weapon_trait_bespoke_bespoke_powersword_2h_p1_regain_toughness_on_multiple_hits_by_weapon_special = true,
     weapon_trait_bespoke_powermaul_p2_toughness_recovery_on_chained_attacks = true,
@@ -219,6 +225,7 @@ return {
         return _available_max_fraction(adapters, ctx)
     end,
 
+    multi_hit_toughness_templates = MULTI_HIT_TOUGHNESS_TEMPLATES,
     weapon_toughness_proc_templates = WEAPON_TOUGHNESS_PROC_TEMPLATES,
     continuous_fire_templates = CONTINUOUS_FIRE_TEMPLATES,
     max_continuous_fire_steps = 5,
@@ -230,6 +237,7 @@ return {
 
     out_for_blood_talent_buff_name = OUT_FOR_BLOOD_BUFF_NAME,
     confirmed_kill_talent_buff_name = CONFIRMED_KILL_BUFF_NAME,
+    confirmed_kill_effect_buff_name = CONFIRMED_KILL_EFFECT_BUFF_NAME,
     exhilarating_talent_buff_name = EXHILARATING_BUFF_NAME,
     catch_a_breath_talent_buff_name = CATCH_A_BREATH_BUFF_NAME,
 
