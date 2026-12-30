@@ -703,8 +703,14 @@ local function _on_your_toes(t, is_ranged, is_melee)
     end
 end
 
+local function _is_resimulating(action)
+    local unit_data_extension = action and action._unit_data_extension or Pulses.unit_data_extension
+
+    return unit_data_extension and unit_data_extension.is_resimulating and true or false
+end
+
 Pulses.on_combat_ability_start = function (action, t, wielded_slot_before)
-    if not Pulses.enabled or action._player_unit ~= Pulses.unit then
+    if not Pulses.enabled or action._player_unit ~= Pulses.unit or _is_resimulating(action) then
         return
     end
 
@@ -759,7 +765,7 @@ local function _wield_is_ranged_melee(action)
 end
 
 Pulses.on_unwield_start = function (action, t)
-    if not Pulses.enabled or not Pulses.has_on_your_toes or action._player_unit ~= Pulses.unit then
+    if not Pulses.enabled or not Pulses.has_on_your_toes or action._player_unit ~= Pulses.unit or _is_resimulating(action) then
         return
     end
 

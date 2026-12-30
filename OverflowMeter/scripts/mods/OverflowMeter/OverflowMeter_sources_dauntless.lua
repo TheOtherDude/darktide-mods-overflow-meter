@@ -32,6 +32,11 @@ local spent_stamina_duration = spent_stamina_settings.duration or 3
 local spent_stamina_total = spent_stamina_settings.toughness or 0.1
 local spent_stamina_rate = spent_stamina_duration > 0 and (spent_stamina_total / spent_stamina_duration) or (0.1 / 3)
 
+local hardened_warrior_settings = dauntless_settings.dauntless_passive_toughness_and_tdr or {}
+local hardened_warrior_duration = hardened_warrior_settings.toughness_regen_duration or 5
+local hardened_warrior_total = hardened_warrior_settings.toughness_regen_on_proc or 0.15
+local hardened_warrior_rate = hardened_warrior_duration > 0 and (hardened_warrior_total / hardened_warrior_duration) or 0.03
+
 local toughness_share_settings = dauntless_settings.dauntless_passive_toughness_share or {}
 local toughness_share_fraction_per_ally = toughness_share_settings.toughness or 0.01
 local toughness_share_interval = toughness_share_settings.interval or 1
@@ -70,6 +75,7 @@ local DODGE_OT_BUFF_NAME = "dauntless_passive_dodge_toughness"
 local SANCTIFICATION_DT_BUFF_NAME = "dauntless_passive_sanctification_toughness_damage_taken"
 local SPENT_STAMINA_TALENT_BUFF_NAME = "dauntless_passive_spent_stamina_replenish_toughness"
 local SPENT_STAMINA_ACTIVE_BUFF_NAME = "dauntless_passive_spent_stamina_replenish_toughness_buff"
+local HARDENED_WARRIOR_BUFF_NAME = "dauntless_passive_toughness_and_tdr"
 local TOUGHNESS_SHARE_BUFF_NAME = "dauntless_passive_toughness_share"
 local SANCTIFICATION_AURA_BUFF_NAME = "dauntless_passive_sanctification_toughness"
 local WEAKSPOT_BUFF_NAME = "dauntless_passive_weakspot_toughness"
@@ -173,6 +179,15 @@ local adapters = {
         end,
     },
     {
+        name = "hardened_warrior",
+        is_available = function (ctx)
+            return _has_talent_buff(ctx.talent_extension, HARDENED_WARRIOR_BUFF_NAME)
+        end,
+        max_rate = function ()
+            return hardened_warrior_rate
+        end,
+    },
+    {
         name = "toughness_share_aura",
         is_available = function (ctx)
             return _has_talent_buff(ctx.talent_extension, TOUGHNESS_SHARE_BUFF_NAME)
@@ -230,6 +245,8 @@ return {
     spent_stamina_talent_buff_name = SPENT_STAMINA_TALENT_BUFF_NAME,
     spent_stamina_active_buff_name = SPENT_STAMINA_ACTIVE_BUFF_NAME,
     spent_stamina_rate = spent_stamina_rate,
+    hardened_warrior_buff_name = HARDENED_WARRIOR_BUFF_NAME,
+    hardened_warrior_rate = hardened_warrior_rate,
 
     toughness_share_buff_name = TOUGHNESS_SHARE_BUFF_NAME,
     toughness_share_fraction_per_ally = toughness_share_fraction_per_ally,

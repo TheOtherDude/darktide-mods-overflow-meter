@@ -1,5 +1,6 @@
 local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
+local BuffSettings = require("scripts/settings/buff/buff_settings")
 local Sources = mod._sources_dauntless
 local Recovery = mod._recovery
 local ExternalRecovery = mod._external_recovery
@@ -12,6 +13,7 @@ local math_min = math.min
 local ATTACK_RESULT_DIED = AttackSettings.attack_results.died
 local ATTACK_TYPE_MELEE = AttackSettings.attack_types.melee
 local ATTACK_TYPE_RANGED = AttackSettings.attack_types.ranged
+local PROC_EVENT_ON_BLOCK = BuffSettings.proc_events and BuffSettings.proc_events.on_block or "on_block"
 
 local BROADPHASE_RESULTS = {}
 
@@ -21,6 +23,7 @@ local Pulses = {
     buff_extension = nil,
     toughness_extension = nil,
     talent_extension = nil,
+    unit_data_extension = nil,
     coherency_extension = nil,
     broadphase = nil,
     enemy_side_names = nil,
@@ -28,6 +31,7 @@ local Pulses = {
     has_dodge_ot = false,
     has_sanctification_dt = false,
     has_spent_stamina = false,
+    has_hardened_warrior = false,
     has_toughness_share = false,
     has_sanctification_aura = false,
     has_weakspot_toughness = false,
@@ -150,6 +154,7 @@ Pulses.set_context = function (unit, buff_extension, toughness_extension, talent
     Pulses.coherency_extension = unit and ScriptUnit.has_extension(unit, "coherency_system") or nil
 
     if context_changed then
+        Pulses.unit_data_extension = unit and ScriptUnit.has_extension(unit, "unit_data_system") or nil
         _reset_transient_state()
         _refresh_broadphase(unit)
     end
@@ -158,6 +163,7 @@ Pulses.set_context = function (unit, buff_extension, toughness_extension, talent
     local has_dodge_ot = _has_talent_buff(talent_extension, Sources.dodge_ot_buff_name)
     local has_sanctification_dt = _has_talent_buff(talent_extension, Sources.sanctification_dt_buff_name)
     local has_spent_stamina = _has_talent_buff(talent_extension, Sources.spent_stamina_talent_buff_name)
+    local has_hardened_warrior = _has_talent_buff(talent_extension, Sources.hardened_warrior_buff_name)
     local has_toughness_share = _has_talent_buff(talent_extension, Sources.toughness_share_buff_name)
     local has_sanctification_aura = _has_talent_buff(talent_extension, Sources.sanctification_aura_buff_name)
     local has_weakspot_toughness = _has_talent_buff(talent_extension, Sources.weakspot_buff_name)
@@ -187,6 +193,7 @@ Pulses.set_context = function (unit, buff_extension, toughness_extension, talent
     Pulses.has_dodge_ot = has_dodge_ot
     Pulses.has_sanctification_dt = has_sanctification_dt
     Pulses.has_spent_stamina = has_spent_stamina
+    Pulses.has_hardened_warrior = has_hardened_warrior
     Pulses.has_toughness_share = has_toughness_share
     Pulses.has_sanctification_aura = has_sanctification_aura
     Pulses.has_weakspot_toughness = has_weakspot_toughness
@@ -207,6 +214,7 @@ Pulses.disable = function ()
     Pulses.buff_extension = nil
     Pulses.toughness_extension = nil
     Pulses.talent_extension = nil
+    Pulses.unit_data_extension = nil
     Pulses.coherency_extension = nil
     Pulses.broadphase = nil
     Pulses.enemy_side_names = nil
@@ -214,6 +222,7 @@ Pulses.disable = function ()
     Pulses.has_dodge_ot = false
     Pulses.has_sanctification_dt = false
     Pulses.has_spent_stamina = false
+    Pulses.has_hardened_warrior = false
     Pulses.has_toughness_share = false
     Pulses.has_sanctification_aura = false
     Pulses.has_weakspot_toughness = false
@@ -244,6 +253,14 @@ end
 
 Pulses.diagnostics = function ()
     return Pulses._diag
+end
+
+Pulses.reset_diagnostics = function ()
+    local diag = Pulses._diag
+
+    diag.whip_client_approx_casts = 0
+    diag.radiance_unknown_kills = 0
+    diag.auto_chastise_borderline_kills = 0
 end
 
 local function _count_coherency_allies(unit)
@@ -413,7 +430,17 @@ local function _is_ranged_attack(attack_type, damage_profile)
     return attack_type == ATTACK_TYPE_RANGED or (damage_profile ~= nil and damage_profile.count_as_ranged_attack and true or false)
 end
 
-local function _enemy_has_holy_or_burn(attacked_unit)
+local function _is_resimulating(action)
+    local unit_data_extension = action and action._unit_data_extension or Pulses.unit_data_extension
+
+    return unit_data_extension and unit_data_extension.is_resimulating and true or false
+end
+
+local function _enemy_has_holy_or_burn(attacked_unit, attack_type, damage_profile)
+    if ExternalRecovery and ExternalRecovery.observe_radiance_kill then
+        return ExternalRecovery.observe_radiance_kill("owner", attacked_unit, attack_type, damage_profile)
+    end
+
     if not attacked_unit then
         return false
     end
@@ -439,7 +466,7 @@ end
 -- Interval buffs (1s discrete ticks) are handled separately in sample_interval_ticks.
 Pulses.active_continuous_fraction = function (ctx)
     if not Pulses.enabled
-        or not (Pulses.has_ranged_ot or Pulses.has_dodge_ot or Pulses.has_sanctification_dt or Pulses.has_spent_stamina)
+        or not (Pulses.has_ranged_ot or Pulses.has_dodge_ot or Pulses.has_sanctification_dt or Pulses.has_spent_stamina or Pulses.has_hardened_warrior)
     then
         return 0
     end
@@ -462,6 +489,7 @@ Pulses.active_continuous_fraction = function (ctx)
     local found_dodge = false
     local found_sanctification_dt = false
     local found_spent_stamina = false
+    local found_hardened_warrior = false
 
     for i = 1, #buffs do
         local buff_instance = buffs[i]
@@ -486,6 +514,11 @@ Pulses.active_continuous_fraction = function (ctx)
         elseif name == Sources.spent_stamina_active_buff_name and Pulses.has_spent_stamina and not found_spent_stamina then
             found_spent_stamina = true
             total = total + Sources.spent_stamina_rate
+        elseif name == Sources.hardened_warrior_buff_name and Pulses.has_hardened_warrior and not found_hardened_warrior then
+            if buff_instance.is_proc_active and buff_instance:is_proc_active() then
+                found_hardened_warrior = true
+                total = total + Sources.hardened_warrior_rate
+            end
         end
     end
 
@@ -614,6 +647,18 @@ Pulses.sample_interval_ticks = function (ctx, sustained_full, now)
     end
 end
 
+-- Per-block Expert Duellist tracking via server-authoritative on_block proc events
+-- (rpc_player_blocked_attack on clients), avoiding same-frame _set_proc_active_start_time coalescing.
+Pulses.on_proc_event = function (buff_extension, event, params)
+    if not Pulses.enabled or buff_extension ~= Pulses.buff_extension then
+        return
+    end
+
+    if event == PROC_EVENT_ON_BLOCK and Pulses.has_block_toughness then
+        _add_pulse(Sources.block_fraction, true, "dauntless_talent", _now(), "dauntless_block_toughness")
+    end
+end
+
 Pulses.on_proc_active = function (buff_extension, index)
     if not Pulses.enabled or buff_extension ~= Pulses.buff_extension then
         return
@@ -627,15 +672,6 @@ Pulses.on_proc_active = function (buff_extension, index)
 
     local template_name = buff_instance:template_name()
     local now = _now()
-
-    -- Block toughness talent (cooldown_duration = 5 -> sends RPC on every block proc;
-    -- rare same-frame multi-block batching is a known server RPC limitation).
-    if template_name == Sources.block_buff_name and Pulses.has_block_toughness then
-        _add_pulse(Sources.block_fraction, true, "dauntless_talent", now, "dauntless_block_toughness")
-
-        return
-    end
-
     local template_context = buff_instance.template_context and buff_instance:template_context()
     local override_data = template_context and template_context.template_override_data
 
@@ -802,7 +838,11 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
     if Pulses.has_radiance_kill then
         if not attacked_unit then
             Pulses._diag.radiance_unknown_kills = Pulses._diag.radiance_unknown_kills + 1
-        elseif _enemy_has_holy_or_burn(attacked_unit) then
+
+            if ExternalRecovery and ExternalRecovery.observe_radiance_kill then
+                ExternalRecovery.observe_radiance_kill("owner", nil, attack_type, damage_profile)
+            end
+        elseif _enemy_has_holy_or_burn(attacked_unit, attack_type, damage_profile) then
             _add_pulse(Sources.radiance_owner_fraction, true, "dauntless_talent", now, "dauntless_radiance_kill", nil, nil, nil, attack_group_id)
         end
     end
@@ -824,8 +864,8 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
     end
 end
 
-Pulses.on_attack_action_start = function (player_unit)
-    if not Pulses.enabled or not Pulses.has_on_hit_toughness or player_unit ~= Pulses.unit then
+Pulses.on_attack_action_start = function (player_unit, action)
+    if not Pulses.enabled or not Pulses.has_on_hit_toughness or player_unit ~= Pulses.unit or _is_resimulating(action) then
         return
     end
 
@@ -834,7 +874,7 @@ Pulses.on_attack_action_start = function (player_unit)
 end
 
 Pulses.on_whip_start = function (action)
-    if not Pulses.enabled or not Pulses.has_whip_toughness or action._player_unit ~= Pulses.unit then
+    if not Pulses.enabled or not Pulses.has_whip_toughness or action._player_unit ~= Pulses.unit or _is_resimulating(action) then
         return
     end
 
@@ -854,7 +894,7 @@ Pulses.on_whip_start = function (action)
 end
 
 Pulses.on_whip_finish = function (action)
-    if not Pulses.enabled or not Pulses.has_whip_toughness or action._player_unit ~= Pulses.unit then
+    if not Pulses.enabled or not Pulses.has_whip_toughness or action._player_unit ~= Pulses.unit or _is_resimulating(action) then
         return
     end
 
@@ -935,13 +975,13 @@ end
 
 if CLASS and CLASS.ActionSweep then
     mod:hook_safe(CLASS.ActionSweep, "start", function (self)
-        Pulses.on_attack_action_start(self._player_unit)
+        Pulses.on_attack_action_start(self._player_unit, self)
     end)
 end
 
 if CLASS and CLASS.ActionShoot then
     mod:hook_safe(CLASS.ActionShoot, "start", function (self)
-        Pulses.on_attack_action_start(self._player_unit)
+        Pulses.on_attack_action_start(self._player_unit, self)
     end)
 end
 

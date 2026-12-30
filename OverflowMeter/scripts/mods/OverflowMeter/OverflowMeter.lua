@@ -16,11 +16,16 @@
 -- module: OverflowMeter
 -- author: LucLeto
 local mod = get_mod("OverflowMeter")
+local BuffSettings = require("scripts/settings/buff/buff_settings")
 
 --- Mod version from DMF's `info.json` metadata, or `unknown` on DMF releases without it.
 mod.version = mod.get_metadata and mod:get_metadata("version") or "unknown"
 
 local math_floor = math.floor
+
+local HANDLED_PROC_EVENTS = {
+    [BuffSettings.proc_events and BuffSettings.proc_events.on_block or "on_block"] = true,
+}
 
 -- ----------------------------------------------------------------------------
 -- Settings cache
@@ -259,10 +264,29 @@ mod:hook_safe(CLASS.PlayerUnitBuffExtension, "_set_proc_active_start_time", func
     pulses.on_proc_active(self, index)
 end)
 
+-- Local proc events queued on the player's buff extension (e.g. per-block Expert Duellist
+-- events that server RPC coalescing would collapse). Filtered by handled event name first,
+-- then immediately to the active local extension before dispatching.
+if CLASS and CLASS.PlayerUnitBuffExtension then
+    mod:hook_safe(CLASS.PlayerUnitBuffExtension, "add_proc_event", function (self, event, params)
+        if not HANDLED_PROC_EVENTS[event] then
+            return
+        end
+
+        local pulses = _active_pulses()
+
+        if not pulses or not pulses.on_proc_event or self ~= pulses.buff_extension then
+            return
+        end
+
+        pulses.on_proc_event(self, event, params)
+    end)
+end
+
 -- A local attack report (a hit, a kill, or the local player being hit). Dispatched to the
 -- external recovery tracker and the enabled pulse module.
 mod:hook_safe(CLASS.AttackReportManager, "add_attack_result", function (self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
-    mod._external_recovery.on_attack_result(attacked_unit, attacking_unit, attack_result)
+    mod._external_recovery.on_attack_result(attacked_unit, attacking_unit, attack_result, attack_type, damage_profile)
 
     local pulses = _active_pulses()
 
@@ -311,6 +335,18 @@ local function disable_all_pulses()
     mod._external_recovery.disable()
 end
 
+local function reset_all_diagnostics()
+    local pulses_by_archetype = mod._pulses_by_archetype
+
+    for _, pulses in pairs(pulses_by_archetype) do
+        if pulses and pulses.reset_diagnostics then
+            pulses.reset_diagnostics()
+        end
+    end
+
+    mod._external_recovery.reset_diagnostics()
+end
+
 mod._disable_all_pulses = disable_all_pulses
 
 --- DMF callback for game state changes.
@@ -327,6 +363,7 @@ mod.on_game_state_changed = function (status, state_name)
             mod._summary_echoed = false
 
             mod._stats.reset()
+            reset_all_diagnostics()
             mod._share.reset()
             mod._snapshot.reset()
         end
@@ -372,6 +409,7 @@ end
 -- DMF applies it once the class exists.
 mod:hook_safe("EndView", "on_enter", function ()
     echo_mission_summary()
+    mod._external_recovery.log_radiance_summary()
 
     mod._share.push_peers()
     mod._snapshot.flush()
@@ -384,9 +422,11 @@ mod.on_all_mods_loaded = function ()
     mod._snapshot.setup()
 end
 
---- DMF update callback; drives the periodic publishing and reading of mission summaries.
+--- DMF update callback; drives the periodic publishing and reading of mission summaries,
+-- and advances per-update diagnostic boundaries.
 -- number: dt frame delta time
 mod.update = function (dt)
+    mod._external_recovery.on_update(dt)
     mod._share.update(dt)
 end
 
@@ -397,6 +437,7 @@ mod.on_enabled = function ()
     mod._reset_requested = true
 
     mod._stats.reset()
+    reset_all_diagnostics()
     mod._share.refresh()
     mod._snapshot.reset()
 end
@@ -408,6 +449,7 @@ mod.on_disabled = function ()
     mod._summary_held = false
 
     mod._stats.reset()
+    reset_all_diagnostics()
     mod._share.teardown()
     mod._snapshot.reset()
     mod._snapshot.teardown()

@@ -40,6 +40,7 @@ local Pulses = {
     unit = nil,
     buff_extension = nil,
     toughness_extension = nil,
+    unit_data_extension = nil,
     has_weakspot_talent = false,
     has_dissector_talent = false,
     has_discharge_toughness_talent = false,
@@ -73,6 +74,7 @@ Pulses.set_context = function(unit, buff_extension, toughness_extension, talent_
     Pulses.unit = unit
     Pulses.buff_extension = buff_extension
     Pulses.toughness_extension = toughness_extension
+    Pulses.unit_data_extension = unit and ScriptUnit.has_extension(unit, "unit_data_system") or nil
     Pulses.has_weakspot_talent = _has_talent_buff(talent_extension, Sources.weakspot_talent_buff_name)
     Pulses.has_dissector_talent = _has_talent_buff(talent_extension, Sources.dissector_talent_buff_name)
     Pulses.has_discharge_toughness_talent = _has_talent_buff(talent_extension, Sources.discharge_toughness_talent_buff_name)
@@ -87,6 +89,7 @@ Pulses.disable = function()
     Pulses.unit = nil
     Pulses.buff_extension = nil
     Pulses.toughness_extension = nil
+    Pulses.unit_data_extension = nil
     Pulses.has_weakspot_talent = false
     Pulses.has_dissector_talent = false
     Pulses.has_discharge_toughness_talent = false
@@ -326,18 +329,26 @@ local function _discharge_charges(action)
     return math_min(charges, max_charges)
 end
 
+local function _is_resimulating(action)
+    local unit_data_extension = action and action._unit_data_extension or Pulses.unit_data_extension
+
+    return unit_data_extension and unit_data_extension.is_resimulating and true or false
+end
+
 -- Voltaic Emitter use. With Voltaic Overcharge it restores 25 % per charge spent, queued as a
 -- burst. The hook runs after `ActionAbilityBase.start` has consumed the charges.
-mod:hook_safe(CLASS.ActionCrypticDischarge, "start", function(self, action_settings, t, time_scale, action_start_params)
-    if not Pulses.enabled or self._player_unit ~= Pulses.unit then
-        return
-    end
+if CLASS and CLASS.ActionCrypticDischarge then
+    mod:hook_safe(CLASS.ActionCrypticDischarge, "start", function(self, action_settings, t, time_scale, action_start_params)
+        if not Pulses.enabled or self._player_unit ~= Pulses.unit or _is_resimulating(self) then
+            return
+        end
 
-    local talent_extension = self._talent_extension
+        local talent_extension = self._talent_extension
 
-    if talent_extension and talent_extension.has_special_rule and talent_extension:has_special_rule(Sources.discharge_restore_special_rule) then
-        _add_pulse(Sources.discharge_use_fraction * _discharge_charges(self), true, true, "ability_shout")
-    end
-end)
+        if talent_extension and talent_extension.has_special_rule and talent_extension:has_special_rule(Sources.discharge_restore_special_rule) then
+            _add_pulse(Sources.discharge_use_fraction * _discharge_charges(self), true, true, "ability_shout")
+        end
+    end)
+end
 
 return Pulses
