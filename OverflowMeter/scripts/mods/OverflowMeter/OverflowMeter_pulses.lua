@@ -20,15 +20,16 @@ local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
 local Sources = mod._sources
 local Recovery = mod._recovery
+local Blessings = mod._blessings
 
+local Managers = Managers
 local ScriptUnit = ScriptUnit
 local math_min = math.min
 
 local ATTACK_RESULT_DIED = AttackSettings.attack_results.died
 local ATTACK_TYPE_MELEE = AttackSettings.attack_types.melee
---- Toughness fraction treated as full, matching the HUD element.
-local FULL_TOUGHNESS_EPSILON = 0.999
 local COMBAT_ABILITY_TYPE = "combat_ability"
+local DEFICIT_TRACK_TTL = 0.35
 
 --- Pulse state: the pending queues, the local Skitarius' unit and extensions, and whether the
 -- build has the talent behind each kill or hit pulse.
@@ -36,6 +37,8 @@ local Pulses = {
     enabled = false,
     pending_fraction = 0,
     pending_burst_fraction = 0,
+    pending_points = 0,
+    pending_burst_points = 0,
     pending_overflow = 0,
     unit = nil,
     buff_extension = nil,
@@ -44,6 +47,11 @@ local Pulses = {
     has_weakspot_talent = false,
     has_dissector_talent = false,
     has_discharge_toughness_talent = false,
+    _deficit_remaining = nil,
+    _deficit_observed = nil,
+    _deficit_bar_epoch = nil,
+    _deficit_max_epoch = nil,
+    _deficit_updated_t = 0,
 }
 
 -- ----------------------------------------------------------------------------
@@ -64,12 +72,37 @@ local function _has_talent_buff(talent_extension, buff_template_name)
     return tier ~= nil and tier ~= 0
 end
 
+local function _now()
+    local time_manager = Managers and Managers.time
+
+    if time_manager and time_manager.has_timer and time_manager:has_timer("gameplay") then
+        return time_manager:time("gameplay")
+    end
+
+    return 0
+end
+
+local function _reset_deficit_tracker()
+    Pulses._deficit_remaining = nil
+    Pulses._deficit_observed = nil
+    Pulses._deficit_bar_epoch = nil
+    Pulses._deficit_max_epoch = nil
+    Pulses._deficit_updated_t = 0
+end
+
+local _emit_blessing_pulse
+
 --- Enables the module for the local player's unit and caches its extensions and talent flags.
 -- param: unit local player unit
 -- tab: buff_extension its buff extension
 -- tab: toughness_extension its toughness extension
 -- ?tab: talent_extension its talent extension
 Pulses.set_context = function(unit, buff_extension, toughness_extension, talent_extension)
+    local context_changed = not Pulses.enabled
+        or unit ~= Pulses.unit
+        or buff_extension ~= Pulses.buff_extension
+        or toughness_extension ~= Pulses.toughness_extension
+
     Pulses.enabled = true
     Pulses.unit = unit
     Pulses.buff_extension = buff_extension
@@ -78,6 +111,14 @@ Pulses.set_context = function(unit, buff_extension, toughness_extension, talent_
     Pulses.has_weakspot_talent = _has_talent_buff(talent_extension, Sources.weakspot_talent_buff_name)
     Pulses.has_dissector_talent = _has_talent_buff(talent_extension, Sources.dissector_talent_buff_name)
     Pulses.has_discharge_toughness_talent = _has_talent_buff(talent_extension, Sources.discharge_toughness_talent_buff_name)
+
+    if context_changed then
+        _reset_deficit_tracker()
+    end
+
+    if Blessings then
+        Blessings.set_context(unit, buff_extension, _emit_blessing_pulse)
+    end
 end
 
 --- Disables the module and clears every queue, cached extension and talent flag.
@@ -85,6 +126,8 @@ Pulses.disable = function()
     Pulses.enabled = false
     Pulses.pending_fraction = 0
     Pulses.pending_burst_fraction = 0
+    Pulses.pending_points = 0
+    Pulses.pending_burst_points = 0
     Pulses.pending_overflow = 0
     Pulses.unit = nil
     Pulses.buff_extension = nil
@@ -93,6 +136,11 @@ Pulses.disable = function()
     Pulses.has_weakspot_talent = false
     Pulses.has_dissector_talent = false
     Pulses.has_discharge_toughness_talent = false
+    _reset_deficit_tracker()
+
+    if Blessings then
+        Blessings.disable_if_owner(_emit_blessing_pulse)
+    end
 end
 
 --- Returns and clears the restores that landed at full Toughness.
@@ -115,6 +163,28 @@ Pulses.consume_burst_fraction = function()
     return pending_burst_fraction
 end
 
+--- Returns and clears the restores that landed at full Toughness (as event-time points).
+-- treturn: number Toughness points
+Pulses.consume_points = function()
+    local pending_points = Pulses.pending_points
+
+    Pulses.pending_points = 0
+    Pulses.pending_fraction = 0
+
+    return pending_points
+end
+
+--- Returns and clears Voltaic Overcharge's full-bar on-use restores (as event-time points).
+-- treturn: number Toughness points
+Pulses.consume_burst_points = function()
+    local pending_burst_points = Pulses.pending_burst_points
+
+    Pulses.pending_burst_points = 0
+    Pulses.pending_burst_fraction = 0
+
+    return pending_burst_points
+end
+
 --- Returns and clears the Toughness lost against the cap.
 -- treturn: number Toughness points
 Pulses.consume_overflow = function()
@@ -129,27 +199,69 @@ end
 -- Pulse recording
 -- ----------------------------------------------------------------------------
 
---- Returns whether the local player is at full Toughness.
--- treturn: bool
-local function _is_full()
-    local toughness_extension = Pulses.toughness_extension
-
-    return toughness_extension ~= nil and toughness_extension:current_toughness_percent() >= FULL_TOUGHNESS_EPSILON
-end
-
---- Adds the part of a restore that exceeds the missing Toughness to the overflow.
--- number: fraction restore as a fraction of maximum Toughness
-local function _accumulate_overflow(fraction)
+--- Returns the remaining unconsumed Toughness deficit before the replicated bar updates.
+-- Re-seeds automatically whenever the observed deficit, bar/max epoch, or short TTL expires.
+-- Sharing one remaining deficit across restores before the bar updates prevents double-discounting
+-- the same deficit and preserves exact Power Overflow eligibility per individual restore.
+local function _current_remaining_deficit()
     local toughness_extension = Pulses.toughness_extension
 
     if not toughness_extension then
+        return 0, 0
+    end
+
+    local max_toughness = toughness_extension:max_toughness()
+    local observed_deficit = toughness_extension:toughness_damage()
+    local bar_epoch = mod._bar_epoch
+    local max_epoch = mod._max_epoch
+    local now = _now()
+
+    if Pulses._deficit_remaining == nil
+        or Pulses._deficit_observed ~= observed_deficit
+        or Pulses._deficit_bar_epoch ~= bar_epoch
+        or Pulses._deficit_max_epoch ~= max_epoch
+        or (now - Pulses._deficit_updated_t) > DEFICIT_TRACK_TTL
+    then
+        Pulses._deficit_remaining = observed_deficit
+        Pulses._deficit_observed = observed_deficit
+        Pulses._deficit_bar_epoch = bar_epoch
+        Pulses._deficit_max_epoch = max_epoch
+    end
+
+    Pulses._deficit_updated_t = now
+
+    return Pulses._deficit_remaining, max_toughness
+end
+
+--- Consumes remaining deficit once for a restore, recording overflow and full-bar sharing.
+-- number: fraction restore as a fraction of maximum Toughness
+-- ?bool: as_burst queue a full-bar restore as a burst instead of a pulse
+local function _record_restore(fraction, as_burst)
+    local remaining_deficit, max_toughness = _current_remaining_deficit()
+
+    if max_toughness <= 0 then
         return
     end
 
-    local excess = fraction * toughness_extension:max_toughness() - toughness_extension:toughness_damage()
+    local wanted = fraction * max_toughness
+    local at_full_before = remaining_deficit <= 1e-6
+    local excess = wanted - remaining_deficit
 
     if excess > 0 then
         Pulses.pending_overflow = Pulses.pending_overflow + excess
+        Pulses._deficit_remaining = 0
+    else
+        Pulses._deficit_remaining = remaining_deficit - wanted
+    end
+
+    if at_full_before then
+        if as_burst then
+            Pulses.pending_burst_fraction = Pulses.pending_burst_fraction + fraction
+            Pulses.pending_burst_points = Pulses.pending_burst_points + wanted
+        else
+            Pulses.pending_fraction = Pulses.pending_fraction + fraction
+            Pulses.pending_points = Pulses.pending_points + wanted
+        end
     end
 end
 
@@ -173,15 +285,11 @@ local function _add_pulse(fraction, apply_replenish_stat_buffs, as_burst, reason
         end
     end
 
-    _accumulate_overflow(fraction)
+    _record_restore(fraction, as_burst)
+end
 
-    if _is_full() then
-        if as_burst then
-            Pulses.pending_burst_fraction = Pulses.pending_burst_fraction + fraction
-        else
-            Pulses.pending_fraction = Pulses.pending_fraction + fraction
-        end
-    end
+_emit_blessing_pulse = function(ev)
+    _add_pulse(ev.fraction, ev.apply_stat_buffs, false, nil)
 end
 
 --- Records the base melee-kill restore, scaled the way the game's toughness template does.
@@ -201,11 +309,7 @@ local function _add_melee_kill_pulse()
     end
 
     if fraction > 0 then
-        _accumulate_overflow(fraction)
-
-        if _is_full() then
-            Pulses.pending_fraction = Pulses.pending_fraction + fraction
-        end
+        _record_restore(fraction, false)
     end
 end
 
@@ -213,10 +317,8 @@ end
 -- Events
 -- ----------------------------------------------------------------------------
 
---- Records a weapon blessing proc of the local player.
--- The fixed percentage comes from the blessing tier's override data, or else the template.
--- Continuous fire multiplies it by the fire step, at most 5. Blessing restores ignore Toughness
--- stat buffs.
+--- Delegates Momentum weapon blessing procs to the shared blessing tracker.
+-- All other weapon Toughness blessings use `add_proc_event` + client kill correlation.
 -- tab: buff_extension buff extension whose proc became active
 -- ?int: index index of the buff instance
 Pulses.on_proc_active = function(buff_extension, index)
@@ -224,38 +326,9 @@ Pulses.on_proc_active = function(buff_extension, index)
         return
     end
 
-    local buff_instance = index and buff_extension._buffs_by_index[index]
-
-    if not buff_instance or not buff_instance.template_name then
-        return
+    if Blessings then
+        Blessings.on_proc_active(buff_extension, index)
     end
-
-    local template_name = buff_instance:template_name()
-
-    if not Sources.weapon_toughness_proc_templates[template_name] then
-        return
-    end
-
-    local template_context = buff_instance.template_context and buff_instance:template_context()
-    local override_data = template_context and template_context.template_override_data
-    local template = buff_instance.template and buff_instance:template()
-    local fixed_percentage = override_data and override_data.toughness_fixed_percentage or template and template.toughness_fixed_percentage
-
-    if not fixed_percentage then
-        return
-    end
-
-    if Sources.continuous_fire_templates[template_name] then
-        local fire_step = buff_instance.visual_stack_count and buff_instance:visual_stack_count() or 1
-
-        if fire_step < 1 then
-            fire_step = 1
-        end
-
-        fixed_percentage = fixed_percentage * math_min(fire_step, Sources.max_continuous_fire_steps)
-    end
-
-    _add_pulse(fixed_percentage, false, false, nil)
 end
 
 --- Records the restores triggered by one of the local player's attack reports.
@@ -297,6 +370,10 @@ Pulses.on_attack_result = function(damage_profile, attacked_unit, attacking_unit
         if tags and (tags.elite or tags.special) then
             _add_pulse(Sources.dissector_kill_fraction, true, false, "cryptic_talent")
         end
+    end
+
+    if Blessings then
+        Blessings.on_kill_attack_report(damage_profile, attacked_unit, attacking_unit, hit_world_position, attack_type, is_critical_strike, nil, nil)
     end
 end
 

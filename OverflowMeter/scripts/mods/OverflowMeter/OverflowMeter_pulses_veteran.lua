@@ -19,6 +19,7 @@ local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
 local Sources = mod._sources_veteran
 local Recovery = mod._recovery
+local Blessings = mod._blessings
 
 local ScriptUnit = ScriptUnit
 local Managers = Managers
@@ -106,6 +107,9 @@ local function _has_special_rule(talent_extension, rule_name)
     return talent_extension:has_special_rule(rule_name) and true or false
 end
 
+local _emit_blessing_pulse
+local _next_attack_group_id
+
 --- Enables the module for the local player's unit and caches its extensions and talent flags.
 -- Idempotent: called every GUARD_INTERVAL (1s) by HudElementOverflowMeter._check_supported.
 -- Preserves live timers and pending events across guard refreshes; resets only on real
@@ -169,6 +173,10 @@ Pulses.set_context = function (unit, buff_extension, toughness_extension, talent
     Pulses.has_stance_refresh = has_stance_refresh
     Pulses.has_on_your_toes = has_on_your_toes
     Pulses.has_target_down = has_target_down
+
+    if Blessings then
+        Blessings.set_context(unit, buff_extension, _emit_blessing_pulse, _next_attack_group_id)
+    end
 end
 
 --- Disables the module and clears every queue, cached reference, talent flag and timer.
@@ -190,6 +198,10 @@ Pulses.disable = function ()
     Pulses.has_target_down = false
 
     _reset_transient_state()
+
+    if Blessings then
+        Blessings.disable_if_owner(_emit_blessing_pulse)
+    end
 end
 
 --- Appends and clears all pending discrete recovery events into `out`.
@@ -261,7 +273,7 @@ end
 local FULL_TOUGHNESS_EPSILON = 0.999
 local _attack_group_seq = 0
 
-local function _next_attack_group_id()
+_next_attack_group_id = function ()
     _attack_group_seq = _attack_group_seq + 1
 
     return _attack_group_seq
@@ -324,6 +336,10 @@ local function _add_pulse(fraction, apply_replenish_stat_buffs, reason, event_t,
     end
 
     _queue_event(wanted, event_t, source, group_id)
+end
+
+_emit_blessing_pulse = function (ev)
+    _add_pulse(ev.fraction, ev.apply_stat_buffs, nil, ev.t, ev.source, ev.group_id)
 end
 
 --- Records the base melee-kill restore, scaled the way the game's toughness template does.
@@ -533,10 +549,8 @@ end
 -- Events
 -- ----------------------------------------------------------------------------
 
---- Records a weapon blessing proc of the local player.
--- Momentum multi-hit blessings read tier override `buff_data.replenish_percentage` with stat
--- buffs enabled. Fixed-percentage blessings read `toughness_fixed_percentage` without stat buffs;
--- continuous fire multiplies it by the fire step, at most 5.
+--- Delegates Momentum weapon blessing procs to the shared blessing tracker.
+-- All other weapon Toughness blessings use `add_proc_event` + client kill correlation.
 -- tab: buff_extension buff extension whose proc became active
 -- ?int: index index of the buff instance
 Pulses.on_proc_active = function (buff_extension, index)
@@ -544,52 +558,9 @@ Pulses.on_proc_active = function (buff_extension, index)
         return
     end
 
-    local buff_instance = index and buff_extension._buffs_by_index and buff_extension._buffs_by_index[index]
-
-    if not buff_instance or not buff_instance.template_name then
-        return
+    if Blessings then
+        Blessings.on_proc_active(buff_extension, index)
     end
-
-    local template_name = buff_instance:template_name()
-    local now = _now()
-    local template_context = buff_instance.template_context and buff_instance:template_context()
-    local override_data = template_context and template_context.template_override_data
-
-    -- Momentum blessings: read tier override buff_data.replenish_percentage with ignore_stat_buffs = false.
-    -- Skip if tier override is missing instead of falling back to the generic 0.5 base default.
-    if Sources.multi_hit_toughness_templates and Sources.multi_hit_toughness_templates[template_name] then
-        local buff_data = override_data and override_data.buff_data
-        local replenish_percentage = buff_data and buff_data.replenish_percentage
-
-        if replenish_percentage and replenish_percentage > 0 then
-            _add_pulse(replenish_percentage, true, nil, now, "weapon_momentum")
-        end
-
-        return
-    end
-
-    if not Sources.weapon_toughness_proc_templates[template_name] then
-        return
-    end
-
-    local template = buff_instance.template and buff_instance:template()
-    local fixed_percentage = override_data and override_data.toughness_fixed_percentage or template and template.toughness_fixed_percentage
-
-    if not fixed_percentage or fixed_percentage <= 0 then
-        return
-    end
-
-    if Sources.continuous_fire_templates[template_name] then
-        local fire_step = buff_instance.visual_stack_count and buff_instance:visual_stack_count() or 1
-
-        if fire_step < 1 then
-            fire_step = 1
-        end
-
-        fixed_percentage = fixed_percentage * math_min(fire_step, Sources.max_continuous_fire_steps)
-    end
-
-    _add_pulse(fixed_percentage, false, nil, now, "weapon_blessing")
 end
 
 --- Records what one attack report means for the Veteran's restores and timers.
@@ -626,7 +597,8 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
 
     local is_ranged = attack_type == ATTACK_TYPE_RANGED
         or (damage_profile ~= nil and damage_profile.count_as_ranged_attack and true or false)
-    local attack_group_id = _next_attack_group_id()
+    local attack_group_id = (Blessings and Blessings.consume_host_kill_group(attacked_unit, now))
+        or _next_attack_group_id()
 
     if attack_type == ATTACK_TYPE_MELEE then
         _add_melee_kill_pulse(now, attack_group_id)
@@ -670,6 +642,10 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
         if stacks > 0 then
             _add_pulse(Sources.target_down_fraction_per_stack * stacks, false, "veteran_tag", now, "veteran_target_down", attack_group_id)
         end
+    end
+
+    if Blessings then
+        Blessings.on_kill_attack_report(damage_profile, attacked_unit, attacking_unit, hit_world_position, attack_type, is_critical_strike, now, attack_group_id)
     end
 end
 

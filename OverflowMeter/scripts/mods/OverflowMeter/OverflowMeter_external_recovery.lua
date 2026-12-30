@@ -43,9 +43,8 @@ local type = type
 local FULL_TOUGHNESS_EPSILON = 0.999
 local COMBAT_ABILITY_TYPE = "combat_ability"
 local ATTACK_RESULT_DIED = AttackSettings.attack_results.died
-local ATTACK_TYPE_MELEE = AttackSettings.attack_types and AttackSettings.attack_types.melee or "melee"
-local ATTACK_TYPE_RANGED = AttackSettings.attack_types and AttackSettings.attack_types.ranged or "ranged"
 local ATTACK_TYPE_BUFF = AttackSettings.attack_types and AttackSettings.attack_types.buff or "buff"
+local ATTACK_TYPE_EXPLOSION = AttackSettings.attack_types and AttackSettings.attack_types.explosion or "explosion"
 local RECENTLY_AFFLICTED_TTL = 1.0
 
 local cryptic_settings = TalentSettings.cryptic or {}
@@ -141,24 +140,6 @@ local MARKER_PULSES = {
     },
 }
 
-local function _new_radiance_bucket()
-    return {
-        live_stacks = 0,
-        cache_only_stacks = 0,
-        missing_target = 0,
-        stripped_same_t = 0,
-        total_afflicted = 0,
-    }
-end
-
-local function _new_radiance_role_diag()
-    return {
-        direct = _new_radiance_bucket(),
-        buff = _new_radiance_bucket(),
-        other = _new_radiance_bucket(),
-    }
-end
-
 local External = {
     unit = nil,
     buff_extension = nil,
@@ -171,10 +152,7 @@ local External = {
     _has_peer_sharer_in_coherency = false,
     _diag = {
         radiance_unknown_kills = 0,
-        radiance = {
-            owner = _new_radiance_role_diag(),
-            ally = _new_radiance_role_diag(),
-        },
+        radiance_unknown_attack_types = 0,
     },
 }
 
@@ -182,9 +160,6 @@ local External = {
 -- engine units if a teardown callback is missed.
 local ability_states = setmetatable({}, { __mode = "k" })
 local recently_afflicted = setmetatable({}, { __mode = "k" })
-local radiance_update_records = setmetatable({}, { __mode = "k" })
-local radiance_update_seq = 0
-local radiance_summary_logged = false
 
 -- Normal and ignore-stat-buff amounts must remain separate: Veteran's Target Down
 -- deliberately bypasses the recipient's Toughness replenishment modifiers.
@@ -252,10 +227,6 @@ local function _reset_observations()
 
     for unit in pairs(recently_afflicted) do
         recently_afflicted[unit] = nil
-    end
-
-    for unit in pairs(radiance_update_records) do
-        radiance_update_records[unit] = nil
     end
 
     External._any_radiance_kill_active = false
@@ -1045,12 +1016,6 @@ External.on_buff_start_time = function (buff_extension, server_index)
     _queue_marker(template_name, true)
 end
 
-local function _is_same_radiance_update(record, now)
-    return record ~= nil
-        and record.update_seq == radiance_update_seq
-        and math_abs(now - record.t) <= 1e-05
-end
-
 -- Called immediately before BuffExtensionBase.set_unit_local strips non-keep_on_death
 -- buffs (such as holy and flamer_assault) from a dying minion on clients.
 External.on_minion_set_unit_local = function (buff_extension)
@@ -1067,91 +1032,13 @@ External.on_minion_set_unit_local = function (buff_extension)
     if (buff_extension:current_stacks("holy") or 0) > 0
         or (buff_extension:current_stacks("flamer_assault") or 0) > 0
     then
-        local now = _gameplay_time()
-
-        recently_afflicted[unit] = now + RECENTLY_AFFLICTED_TTL
-
-        local rec = radiance_update_records[unit]
-
-        if _is_same_radiance_update(rec, now) then
-            rec.stripped = true
-
-            if rec.reported and not rec.matched and rec.bucket then
-                rec.bucket.stripped_same_t = rec.bucket.stripped_same_t + 1
-                rec.matched = true
-            end
-        else
-            radiance_update_records[unit] = {
-                update_seq = radiance_update_seq,
-                t = now,
-                reported = false,
-                stripped = true,
-                matched = false,
-                bucket = nil,
-            }
-        end
+        recently_afflicted[unit] = _gameplay_time() + RECENTLY_AFFLICTED_TTL
     end
-end
-
-External.on_update = function ()
-    radiance_update_seq = radiance_update_seq + 1
-
-    _clear_map(radiance_update_records)
-end
-
-local function _reset_radiance_bucket(bucket)
-    bucket.live_stacks = 0
-    bucket.cache_only_stacks = 0
-    bucket.missing_target = 0
-    bucket.stripped_same_t = 0
-    bucket.total_afflicted = 0
 end
 
 External.reset_diagnostics = function ()
     External._diag.radiance_unknown_kills = 0
-    radiance_summary_logged = false
-
-    local radiance = External._diag.radiance
-
-    for _, role_diag in pairs(radiance) do
-        for _, bucket in pairs(role_diag) do
-            _reset_radiance_bucket(bucket)
-        end
-    end
-
-    _clear_map(radiance_update_records)
-end
-
-External.log_radiance_summary = function ()
-    if radiance_summary_logged then
-        return
-    end
-
-    local radiance = External._diag.radiance
-    local owner = radiance.owner
-    local ally = radiance.ally
-    local total = owner.direct.total_afflicted + owner.direct.missing_target
-        + owner.buff.total_afflicted + owner.buff.missing_target
-        + owner.other.total_afflicted + owner.other.missing_target
-        + ally.direct.total_afflicted + ally.direct.missing_target
-        + ally.buff.total_afflicted + ally.buff.missing_target
-        + ally.other.total_afflicted + ally.other.missing_target
-
-    if total <= 0 then
-        return
-    end
-
-    radiance_summary_logged = true
-
-    mod:info(
-        "Radiance Aura diagnostics | owner direct(tot=%d live=%d cache=%d same_u=%d miss=%d) buff(tot=%d live=%d cache=%d same_u=%d miss=%d) other(tot=%d live=%d cache=%d same_u=%d miss=%d) | ally direct(tot=%d live=%d cache=%d same_u=%d miss=%d) buff(tot=%d live=%d cache=%d same_u=%d miss=%d) other(tot=%d live=%d cache=%d same_u=%d miss=%d)",
-        owner.direct.total_afflicted, owner.direct.live_stacks, owner.direct.cache_only_stacks, owner.direct.stripped_same_t, owner.direct.missing_target,
-        owner.buff.total_afflicted, owner.buff.live_stacks, owner.buff.cache_only_stacks, owner.buff.stripped_same_t, owner.buff.missing_target,
-        owner.other.total_afflicted, owner.other.live_stacks, owner.other.cache_only_stacks, owner.other.stripped_same_t, owner.other.missing_target,
-        ally.direct.total_afflicted, ally.direct.live_stacks, ally.direct.cache_only_stacks, ally.direct.stripped_same_t, ally.direct.missing_target,
-        ally.buff.total_afflicted, ally.buff.live_stacks, ally.buff.cache_only_stacks, ally.buff.stripped_same_t, ally.buff.missing_target,
-        ally.other.total_afflicted, ally.other.live_stacks, ally.other.cache_only_stacks, ally.other.stripped_same_t, ally.other.missing_target
-    )
+    External._diag.radiance_unknown_attack_types = 0
 end
 
 External.was_recently_holy_or_burning = function (unit)
@@ -1221,85 +1108,61 @@ local function _process_veteran_target_down(attacked_unit)
     end
 end
 
-local function _classify_radiance_kill_kind(attack_type, damage_profile)
-    if attack_type == ATTACK_TYPE_BUFF then
-        return "buff"
+local function _is_server()
+    local buff_extension = External.buff_extension
+
+    if buff_extension and buff_extension._is_server ~= nil then
+        return buff_extension._is_server and true or false
     end
 
-    if attack_type == ATTACK_TYPE_MELEE
-        or attack_type == ATTACK_TYPE_RANGED
-        or (damage_profile ~= nil and damage_profile.count_as_ranged_attack)
-    then
-        return "direct"
+    local state_managers = Managers.state
+    local game_session = state_managers and state_managers.game_session
+
+    if game_session and game_session.is_server then
+        return game_session:is_server() and true or false
     end
 
-    return "other"
+    return false
 end
 
--- Non-mutating shared Revitalising Aura observer for owner and ally kills.
--- Records whether live stacks survived, whether the set_unit_local cache was needed,
--- and whether stripping occurred at the same gameplay timestamp, split by direct vs buff kills.
-External.observe_radiance_kill = function (role, attacked_unit, attack_type, damage_profile)
-    local role_diag = External._diag.radiance[role]
-    local kind = _classify_radiance_kill_kind(attack_type, damage_profile)
-    local bucket = role_diag and role_diag[kind]
+local function _is_online_radiance_attack_type(attack_type)
+    return attack_type == ATTACK_TYPE_BUFF or attack_type == ATTACK_TYPE_EXPLOSION
+end
 
+-- Matches live Darktide 1.14.x server behavior (Fatshark forum #128558):
+-- On remote games, direct melee/hitscan kills run in weapon_system (fixed_update) before
+-- behavior_system + MinionDeathManager:update() strip minion buffs via set_unit_local, so
+-- next-frame on_kill evaluates 0 holy/flamer_assault stacks. Online eligibility is explicitly
+-- restricted to raw `buff` (DoT) and `explosion` kills (independent of `count_as_ranged_attack`).
+-- On local/host games (Meat Grinder / SoloPlay), direct kills remain enabled.
+External.is_radiance_kill_eligible = function (attacked_unit, attack_type, damage_profile)
     if not attacked_unit then
-        if bucket then
-            bucket.missing_target = bucket.missing_target + 1
-        end
-
         return false
     end
 
+    if not _is_server() then
+        if attack_type == nil then
+            External._diag.radiance_unknown_attack_types = External._diag.radiance_unknown_attack_types + 1
+
+            return false
+        end
+
+        if not _is_online_radiance_attack_type(attack_type) then
+            return false
+        end
+    end
+
     local enemy_buff_extension = ScriptUnit.has_extension(attacked_unit, "buff_system")
-    local has_live = false
 
     if enemy_buff_extension and enemy_buff_extension.current_stacks then
         if (enemy_buff_extension:current_stacks("holy") or 0) > 0
             or (enemy_buff_extension:current_stacks("flamer_assault") or 0) > 0
         then
-            has_live = true
+            return true
         end
     end
 
-    local has_cached = External.was_recently_holy_or_burning(attacked_unit)
-    local afflicted = has_live or has_cached
-
-    if bucket and afflicted then
-        local now = _gameplay_time()
-
-        bucket.total_afflicted = bucket.total_afflicted + 1
-
-        if has_live then
-            bucket.live_stacks = bucket.live_stacks + 1
-        else
-            bucket.cache_only_stacks = bucket.cache_only_stacks + 1
-        end
-
-        local rec = radiance_update_records[attacked_unit]
-
-        if _is_same_radiance_update(rec, now) then
-            rec.reported = true
-            rec.bucket = bucket
-
-            if rec.stripped and not rec.matched then
-                bucket.stripped_same_t = bucket.stripped_same_t + 1
-                rec.matched = true
-            end
-        else
-            radiance_update_records[attacked_unit] = {
-                update_seq = radiance_update_seq,
-                t = now,
-                reported = true,
-                stripped = false,
-                matched = false,
-                bucket = bucket,
-            }
-        end
-    end
-
-    return afflicted
+    return External.was_recently_holy_or_burning(attacked_unit)
 end
 
 local function _process_dauntless_radiance_kill(attacked_unit, attacking_unit, attack_type, damage_profile)
@@ -1315,12 +1178,11 @@ local function _process_dauntless_radiance_kill(attacked_unit, attacking_unit, a
 
     if not attacked_unit then
         External._diag.radiance_unknown_kills = External._diag.radiance_unknown_kills + 1
-        External.observe_radiance_kill("ally", nil, attack_type, damage_profile)
 
         return
     end
 
-    if External.observe_radiance_kill("ally", attacked_unit, attack_type, damage_profile) then
+    if External.is_radiance_kill_eligible(attacked_unit, attack_type, damage_profile) then
         _queue_percentage(dauntless_radiance_ally_fraction, false, "dauntless_talent", true, "dauntless_ally_radiance_kill", false)
     end
 end

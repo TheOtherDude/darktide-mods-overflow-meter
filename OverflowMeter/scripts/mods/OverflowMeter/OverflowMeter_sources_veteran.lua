@@ -73,59 +73,6 @@ local ON_YOUR_TOES_RULE = "veteran_weapon_switch_replenish_toughness"
 local TARGET_DOWN_RULE = "veteran_improved_tag_dead_bonus"
 local TARGET_DOWN_TAG_NAME = "enemy_over_here_veteran"
 
---- Momentum blessings: read tier override `buff_data.replenish_percentage` with `ignore_stat_buffs = false`.
--- Never fall back to the generic 0.5 base template default.
-local MULTI_HIT_TOUGHNESS_TEMPLATES = {
-    weapon_trait_bespoke_chainsword_2h_p1_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_forcesword_2h_p1_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_thunderhammer_2h_p1_toughness_recovery_on_multiple_hits = true,
-}
-
---- Weapon blessing proc buffs that restore a fixed percentage of Toughness, grouped by trigger.
--- A deliberate superset: a template for a weapon the Veteran cannot equip simply never procs.
-local WEAPON_TOUGHNESS_PROC_TEMPLATES = {
-    -- Continuous fire
-    weapon_trait_bespoke_arc_rifle_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_dual_autopistols_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_bolter_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p4_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_continuous_fire = true,
-    -- Elite / crit / close-range kills
-    weapon_trait_bespoke_bolter_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_boltpistol_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_galvanic_rifle_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_phosphor_pistol_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_plasmagun_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_stubrevolver_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_shotpistol_shield_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_needlepistol_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_laspistol_p1_toughness_on_crit_kills = true,
-    weapon_trait_bespoke_needlepistol_p1_toughness_on_crit_kills = true,
-    weapon_trait_bespoke_dual_stubpistols_p1_toughness_on_close_range_kills = true,
-    weapon_trait_bespoke_shotgun_p4_toughness_on_close_range_kills = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_close_range_kills = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_elite_kills = true,
-    -- Melee specials / chained hits
-    weapon_trait_bespoke_bespoke_powersword_p2_regain_toughness_on_multiple_hits_by_weapon_special = true,
-    weapon_trait_bespoke_bespoke_powersword_2h_p1_regain_toughness_on_multiple_hits_by_weapon_special = true,
-    weapon_trait_bespoke_powermaul_p2_toughness_recovery_on_chained_attacks = true,
-    weapon_trait_bespoke_powermaul_p3_toughness_recovery_on_chained_attacks = true,
-    weapon_trait_bespoke_powermaul_shield_p1_toughness_recovery_on_chained_attacks = true,
-}
-
---- Continuous-fire blessings, whose restore is multiplied by the current fire step (up to 5).
-local CONTINUOUS_FIRE_TEMPLATES = {
-    weapon_trait_bespoke_arc_rifle_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_dual_autopistols_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_bolter_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p4_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_continuous_fire = true,
-}
-
 -- ----------------------------------------------------------------------------
 -- Continuous source adapters
 -- ----------------------------------------------------------------------------
@@ -224,11 +171,6 @@ return {
     available_max_fraction = function (ctx)
         return _available_max_fraction(adapters, ctx)
     end,
-
-    multi_hit_toughness_templates = MULTI_HIT_TOUGHNESS_TEMPLATES,
-    weapon_toughness_proc_templates = WEAPON_TOUGHNESS_PROC_TEMPLATES,
-    continuous_fire_templates = CONTINUOUS_FIRE_TEMPLATES,
-    max_continuous_fire_steps = 5,
 
     melee_kill_base_fraction = melee_kill_base_fraction,
     out_for_blood_fraction = out_for_blood_fraction,

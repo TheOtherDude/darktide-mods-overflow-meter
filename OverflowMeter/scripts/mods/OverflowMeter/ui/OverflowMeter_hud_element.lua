@@ -1176,20 +1176,22 @@ HudElementOverflowMeter._sample = function (self, sample_dt)
         ally_multiplier = allies > 0 and 1 or 0
     end
 
-    local pending_pulse_fraction = pulses.consume()
+    local pending_pulse_points = pulses.consume_points and pulses.consume_points()
+        or (pulses.consume() * max_toughness)
     local external_full_wanted = _external_wanted(external, "full_", max_toughness, replenish_multiplier)
     local pulse_offered_per_second = 0
 
     if allies > 0 then
-        pulse_offered_per_second = (pending_pulse_fraction * max_toughness + external_full_wanted)
+        pulse_offered_per_second = (pending_pulse_points + external_full_wanted)
             * sources.share_fraction
             * ally_multiplier
             / sample_dt
     end
 
-    local pending_burst_fraction = pulses.consume_burst_fraction and pulses.consume_burst_fraction() or 0
+    local pending_burst_points = pulses.consume_burst_points and pulses.consume_burst_points()
+        or ((pulses.consume_burst_fraction and pulses.consume_burst_fraction() or 0) * max_toughness)
 
-    self:_update_burst_flash(pending_burst_fraction * max_toughness * sources.share_fraction, allies, ally_multiplier, sample_dt)
+    self:_update_burst_flash(pending_burst_points * sources.share_fraction, allies, ally_multiplier, sample_dt)
 
     local nominal_ceiling = (sources.available_max_fraction(ctx) + external.continuous_fraction)
         * max_toughness
@@ -1199,7 +1201,7 @@ HudElementOverflowMeter._sample = function (self, sample_dt)
     self._estimator:sample(is_full, total_rate > 0, share_per_ally_per_second * ally_multiplier, pulse_offered_per_second, nominal_ceiling, allies, allies_missing)
 
     local stats_overflow = pulses.consume_overflow() + external_full_wanted
-    local stats_shareable = (pending_pulse_fraction + pending_burst_fraction) * max_toughness + external_full_wanted
+    local stats_shareable = pending_pulse_points + pending_burst_points + external_full_wanted
 
     if is_full and total_rate > 0 then
         local continuous_amount = total_rate * max_toughness * replenish_multiplier * sample_dt

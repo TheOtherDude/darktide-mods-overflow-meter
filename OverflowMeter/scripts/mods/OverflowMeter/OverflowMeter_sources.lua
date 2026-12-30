@@ -101,29 +101,6 @@ for i = 1, #TEMPORARY_REGEN_BUFF_NAMES do
     relevant_buff_names[TEMPORARY_REGEN_BUFF_NAMES[i]] = true
 end
 
---- Weapon blessing proc buffs that restore a fixed percentage of Toughness: Confident Strike,
--- Inspiring Barrage, Reassuringly Accurate, Gloryhunter and Syphon. The set may include weapons
--- a Skitarius cannot equip; their templates simply never proc.
-local WEAPON_TOUGHNESS_PROC_TEMPLATES = {
-    weapon_trait_bespoke_powermaul_p3_toughness_recovery_on_chained_attacks = true,
-    weapon_trait_bespoke_arc_rifle_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_laspistol_p1_toughness_on_crit_kills = true,
-    weapon_trait_bespoke_galvanic_rifle_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_phosphor_pistol_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_plasmagun_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_stubrevolver_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_bespoke_powersword_p2_regain_toughness_on_multiple_hits_by_weapon_special = true
-}
-
---- Continuous-fire blessings, whose restore is multiplied by the current fire step (up to 5).
-local CONTINUOUS_FIRE_TEMPLATES = {
-    weapon_trait_bespoke_arc_rifle_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true
-}
-
 -- ----------------------------------------------------------------------------
 -- Continuous source adapters
 -- ----------------------------------------------------------------------------
@@ -380,9 +357,9 @@ local adapters = {
 -- `continuous_when_full` and `has_inactive_state` select the estimator mode, `share_fraction`
 -- is the 25 % Power Overflow offers each ally, `relevant_buff_names` and `adapters` drive the
 -- continuous estimate, and `available_max_fraction(ctx)` returns the nominal ceiling. The
--- remaining fields are pulse inputs for `OverflowMeter_pulses.lua`: the blessing template sets,
--- restore fractions, Voltaic Overcharge's charge cap and full-charge keyword, the Discharge
--- damage profile and special rule, and the talent buffs that gate the kill and hit pulses.
+-- remaining fields are pulse inputs for `OverflowMeter_pulses.lua`: restore fractions,
+-- Voltaic Overcharge's charge cap and full-charge keyword, the Discharge damage profile
+-- and special rule, and the talent buffs that gate the kill and hit pulses.
 return {
     continuous_when_full = true,
     has_inactive_state = true,
@@ -395,9 +372,6 @@ return {
         return _available_max_fraction(adapters, ctx)
     end,
 
-    weapon_toughness_proc_templates = WEAPON_TOUGHNESS_PROC_TEMPLATES,
-    continuous_fire_templates = CONTINUOUS_FIRE_TEMPLATES,
-    max_continuous_fire_steps = 5,
     melee_kill_base_fraction = melee_kill_base_fraction,
     weakspot_kill_fraction = weakspot_kill_fraction,
     dissector_kill_fraction = dissector_kill_fraction,

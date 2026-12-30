@@ -93,44 +93,6 @@ local WHIP_DAMAGE_PROFILES = {
     dauntless_whip_flay = true,
 }
 
--- Momentum blessings: use override_data.buff_data.replenish_percentage with ignore_stat_buffs = false.
--- Never fall back to the generic 0.5 base template default.
-local MULTI_HIT_TOUGHNESS_TEMPLATES = {
-    weapon_trait_bespoke_chainsword_2h_p1_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_chainsword_2h_p2_toughness_recovery_on_multiple_hits = true,
-    weapon_trait_bespoke_maul_2h_p1_toughness_recovery_on_multiple_hits = true,
-}
-
--- Fixed-percentage weapon blessings: use toughness_fixed_percentage with ignore_stat_buffs = true.
--- Excluded: weapon_trait_bespoke_maul_2h_p1_toughness_on_hit_based_on_charge_time (procs on windup/wield/sweep).
-local WEAPON_TOUGHNESS_PROC_TEMPLATES = {
-    -- Close-range kills (active_duration = 2 -> sends RPC)
-    weapon_trait_bespoke_crossbow_p1_toughness_on_close_range_kills = true,
-    weapon_trait_bespoke_meltagun_p1_toughness_on_close_range_kills = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_close_range_kills = true,
-    -- Continuous fire (host/solo RPC parity)
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_flamer_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_flamer_pistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_continuous_fire = true,
-    -- Elite kills (host/solo RPC parity; wielded-only fallback deferred due to on_item_match)
-    weapon_trait_bespoke_crossbow_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_meltagun_p1_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_elite_kills = true,
-    weapon_trait_bespoke_stubrevolver_p1_toughness_on_elite_kills = true,
-    -- Chained melee attacks (host/solo RPC parity)
-    weapon_trait_bespoke_combatsword_shield_p1_toughness_recovery_on_chained_attacks = true,
-}
-
-local CONTINUOUS_FIRE_TEMPLATES = {
-    weapon_trait_bespoke_autogun_p2_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_autopistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_flamer_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_flamer_pistol_p1_toughness_on_continuous_fire = true,
-    weapon_trait_bespoke_shotgun_p3_toughness_on_continuous_fire = true,
-}
-
 local function _has_talent_buff(talent_extension, buff_template_name)
     if not talent_extension or not talent_extension.buff_template_tier then
         return false
@@ -228,11 +190,6 @@ return {
     share_fraction = share_fraction,
     adapters = adapters,
     available_max_fraction = _available_max_fraction,
-
-    multi_hit_toughness_templates = MULTI_HIT_TOUGHNESS_TEMPLATES,
-    weapon_toughness_proc_templates = WEAPON_TOUGHNESS_PROC_TEMPLATES,
-    continuous_fire_templates = CONTINUOUS_FIRE_TEMPLATES,
-    max_continuous_fire_steps = 5,
 
     melee_kill_base_fraction = melee_kill_base_fraction,
 

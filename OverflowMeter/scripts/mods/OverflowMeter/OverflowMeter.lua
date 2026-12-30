@@ -23,9 +23,26 @@ mod.version = mod.get_metadata and mod:get_metadata("version") or "unknown"
 
 local math_floor = math.floor
 
-local HANDLED_PROC_EVENTS = {
-    [BuffSettings.proc_events and BuffSettings.proc_events.on_block or "on_block"] = true,
-}
+local proc_events = BuffSettings and BuffSettings.proc_events or {}
+local PROC_EVENT_ON_BLOCK = proc_events.on_block or "on_block"
+local HANDLED_PROC_EVENTS = {}
+
+local function _add_handled_proc_event(name)
+    local ev = proc_events[name] or name
+
+    if ev then
+        HANDLED_PROC_EVENTS[ev] = true
+    end
+end
+
+_add_handled_proc_event("on_block")
+_add_handled_proc_event("on_windup_trigger")
+_add_handled_proc_event("on_hit")
+_add_handled_proc_event("on_kill")
+_add_handled_proc_event("on_sweep_start")
+_add_handled_proc_event("on_sweep_finish")
+_add_handled_proc_event("on_wield")
+_add_handled_proc_event("on_ammo_consumed")
 
 -- ----------------------------------------------------------------------------
 -- Settings cache
@@ -194,6 +211,7 @@ mod._stats = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMet
 mod._recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_recovery")
 mod._reconciler = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_reconciler")
 mod._external_recovery = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_external_recovery")
+mod._blessings = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_blessings")
 mod._sources = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources")
 mod._pulses = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_pulses")
 mod._sources_veteran = mod:io_dofile("OverflowMeter/scripts/mods/OverflowMeter/OverflowMeter_sources_veteran")
@@ -264,9 +282,9 @@ mod:hook_safe(CLASS.PlayerUnitBuffExtension, "_set_proc_active_start_time", func
     pulses.on_proc_active(self, index)
 end)
 
--- Local proc events queued on the player's buff extension (e.g. per-block Expert Duellist
--- events that server RPC coalescing would collapse). Filtered by handled event name first,
--- then immediately to the active local extension before dispatching.
+-- Local proc events queued on the player's buff extension (Expert Duellist per-block
+-- events and client-safe weapon blessings). Filtered by handled event name first, then
+-- immediately to the active local extension before dispatching.
 if CLASS and CLASS.PlayerUnitBuffExtension then
     mod:hook_safe(CLASS.PlayerUnitBuffExtension, "add_proc_event", function (self, event, params)
         if not HANDLED_PROC_EVENTS[event] then
@@ -275,11 +293,17 @@ if CLASS and CLASS.PlayerUnitBuffExtension then
 
         local pulses = _active_pulses()
 
-        if not pulses or not pulses.on_proc_event or self ~= pulses.buff_extension then
+        if not pulses or self ~= pulses.buff_extension then
             return
         end
 
-        pulses.on_proc_event(self, event, params)
+        if pulses.on_proc_event then
+            pulses.on_proc_event(self, event, params)
+        end
+
+        if mod._blessings and event ~= PROC_EVENT_ON_BLOCK then
+            mod._blessings.on_proc_event(self, event, params)
+        end
     end)
 end
 
@@ -332,6 +356,7 @@ local function disable_all_pulses()
         end
     end
 
+    mod._blessings.disable()
     mod._external_recovery.disable()
 end
 
@@ -344,6 +369,7 @@ local function reset_all_diagnostics()
         end
     end
 
+    mod._blessings.reset_diagnostics()
     mod._external_recovery.reset_diagnostics()
 end
 
@@ -409,7 +435,6 @@ end
 -- DMF applies it once the class exists.
 mod:hook_safe("EndView", "on_enter", function ()
     echo_mission_summary()
-    mod._external_recovery.log_radiance_summary()
 
     mod._share.push_peers()
     mod._snapshot.flush()
@@ -422,11 +447,9 @@ mod.on_all_mods_loaded = function ()
     mod._snapshot.setup()
 end
 
---- DMF update callback; drives the periodic publishing and reading of mission summaries,
--- and advances per-update diagnostic boundaries.
+--- DMF update callback; drives the periodic publishing and reading of mission summaries.
 -- number: dt frame delta time
 mod.update = function (dt)
-    mod._external_recovery.on_update(dt)
     mod._share.update(dt)
 end
 
@@ -461,6 +484,7 @@ end
 mod.on_unload = function ()
     mod._share.teardown()
     mod._snapshot.teardown()
+    mod._blessings.disable()
     mod._external_recovery.disable()
 end
 

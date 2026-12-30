@@ -4,6 +4,7 @@ local BuffSettings = require("scripts/settings/buff/buff_settings")
 local Sources = mod._sources_dauntless
 local Recovery = mod._recovery
 local ExternalRecovery = mod._external_recovery
+local Blessings = mod._blessings
 
 local ScriptUnit = ScriptUnit
 local Managers = Managers
@@ -139,6 +140,9 @@ end
 -- Idempotent: called every GUARD_INTERVAL (1s) by HudElementOverflowMeter._check_supported.
 -- Refreshes talent flags in place and only resets transient state on real unit/extension
 -- replacement or when a specific talent flag turns off.
+local _emit_blessing_pulse
+local _next_attack_group_id
+
 Pulses.set_context = function (unit, buff_extension, toughness_extension, talent_extension)
     local context_changed = not Pulses.enabled
         or unit ~= Pulses.unit
@@ -206,6 +210,10 @@ Pulses.set_context = function (unit, buff_extension, toughness_extension, talent
     if has_sanctification_aura and not Pulses.broadphase then
         _refresh_broadphase(unit)
     end
+
+    if Blessings then
+        Blessings.set_context(unit, buff_extension, _emit_blessing_pulse, _next_attack_group_id)
+    end
 end
 
 Pulses.disable = function ()
@@ -233,6 +241,10 @@ Pulses.disable = function ()
     Pulses.has_whip_toughness = false
 
     _reset_transient_state()
+
+    if Blessings then
+        Blessings.disable_if_owner(_emit_blessing_pulse)
+    end
 end
 
 Pulses.consume_events = function (out)
@@ -291,7 +303,7 @@ end
 local FULL_TOUGHNESS_EPSILON = 0.999
 local _attack_group_seq = 0
 
-local function _next_attack_group_id()
+_next_attack_group_id = function ()
     _attack_group_seq = _attack_group_seq + 1
 
     return _attack_group_seq
@@ -384,6 +396,10 @@ local function _add_pulse(fraction, apply_replenish_stat_buffs, reason, event_t,
     end
 end
 
+_emit_blessing_pulse = function (ev)
+    _add_pulse(ev.fraction, ev.apply_stat_buffs, nil, ev.t, ev.source, nil, nil, nil, ev.group_id)
+end
+
 local function _add_melee_kill_pulse(event_t, group_id)
     if not Recovery.is_allowed(Pulses, nil) then
         return
@@ -437,8 +453,8 @@ local function _is_resimulating(action)
 end
 
 local function _enemy_has_holy_or_burn(attacked_unit, attack_type, damage_profile)
-    if ExternalRecovery and ExternalRecovery.observe_radiance_kill then
-        return ExternalRecovery.observe_radiance_kill("owner", attacked_unit, attack_type, damage_profile)
+    if ExternalRecovery and ExternalRecovery.is_radiance_kill_eligible then
+        return ExternalRecovery.is_radiance_kill_eligible(attacked_unit, attack_type, damage_profile)
     end
 
     if not attacked_unit then
@@ -664,52 +680,9 @@ Pulses.on_proc_active = function (buff_extension, index)
         return
     end
 
-    local buff_instance = index and buff_extension._buffs_by_index and buff_extension._buffs_by_index[index]
-
-    if not buff_instance or not buff_instance.template_name then
-        return
+    if Blessings then
+        Blessings.on_proc_active(buff_extension, index)
     end
-
-    local template_name = buff_instance:template_name()
-    local now = _now()
-    local template_context = buff_instance.template_context and buff_instance:template_context()
-    local override_data = template_context and template_context.template_override_data
-
-    -- Momentum blessings: read tier override buff_data.replenish_percentage with ignore_stat_buffs = false.
-    -- Skip if unknown tier instead of falling back to the generic 0.5 base default.
-    if Sources.multi_hit_toughness_templates[template_name] then
-        local buff_data = override_data and override_data.buff_data
-        local replenish_percentage = buff_data and buff_data.replenish_percentage
-
-        if replenish_percentage and replenish_percentage > 0 then
-            _add_pulse(replenish_percentage, true, nil, now, "weapon_momentum")
-        end
-
-        return
-    end
-
-    if not Sources.weapon_toughness_proc_templates[template_name] then
-        return
-    end
-
-    local template = buff_instance.template and buff_instance:template()
-    local fixed_percentage = override_data and override_data.toughness_fixed_percentage or template and template.toughness_fixed_percentage
-
-    if not fixed_percentage or fixed_percentage <= 0 then
-        return
-    end
-
-    if Sources.continuous_fire_templates[template_name] then
-        local fire_step = buff_instance.visual_stack_count and buff_instance:visual_stack_count() or 1
-
-        if fire_step < 1 then
-            fire_step = 1
-        end
-
-        fixed_percentage = fixed_percentage * math_min(fire_step, Sources.max_continuous_fire_steps)
-    end
-
-    _add_pulse(fixed_percentage, false, nil, now, "weapon_blessing")
 end
 
 local function _prune_whip_casts(now)
@@ -802,7 +775,8 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
 
     local is_melee = attack_type == ATTACK_TYPE_MELEE
     local is_ranged = _is_ranged_attack(attack_type, damage_profile)
-    local attack_group_id = _next_attack_group_id()
+    local attack_group_id = (attack_result == ATTACK_RESULT_DIED and Blessings and Blessings.consume_host_kill_group(attacked_unit, now))
+        or _next_attack_group_id()
 
     -- Toughness on hit (4% -> 3% -> 2% -> 1% per unique enemy target per sweep/shot).
     -- Requires a non-nil target and honors skip_on_hit_proc; kill path below stays independent.
@@ -834,14 +808,10 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
         _add_pulse(Sources.weakspot_fraction, true, "dauntless_talent", now, "dauntless_weakspot_kill", nil, nil, nil, attack_group_id)
     end
 
-    -- Radiance kill toughness (owner gets 5% on holy/burning kill).
+    -- Radiance kill toughness (owner gets 5% on eligible holy/burning kill).
     if Pulses.has_radiance_kill then
         if not attacked_unit then
             Pulses._diag.radiance_unknown_kills = Pulses._diag.radiance_unknown_kills + 1
-
-            if ExternalRecovery and ExternalRecovery.observe_radiance_kill then
-                ExternalRecovery.observe_radiance_kill("owner", nil, attack_type, damage_profile)
-            end
         elseif _enemy_has_holy_or_burn(attacked_unit, attack_type, damage_profile) then
             _add_pulse(Sources.radiance_owner_fraction, true, "dauntless_talent", now, "dauntless_radiance_kill", nil, nil, nil, attack_group_id)
         end
@@ -861,6 +831,10 @@ Pulses.on_attack_result = function (damage_profile, attacked_unit, attacking_uni
         if stacks >= Sources.auto_chastise_needed_stacks then
             _add_pulse(Sources.auto_chastise_fraction, true, "dauntless_talent", now, "dauntless_auto_chastise_kill", nil, nil, nil, attack_group_id)
         end
+    end
+
+    if Blessings then
+        Blessings.on_kill_attack_report(damage_profile, attacked_unit, attacking_unit, hit_world_position, attack_type, is_critical_strike, now, attack_group_id)
     end
 end
 
