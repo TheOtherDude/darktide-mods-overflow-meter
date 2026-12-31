@@ -25,6 +25,7 @@ local math_floor = math.floor
 
 local proc_events = BuffSettings and BuffSettings.proc_events or {}
 local PROC_EVENT_ON_BLOCK = proc_events.on_block or "on_block"
+local PROC_EVENT_ON_COMBAT_ABILITY = proc_events.on_combat_ability or "on_combat_ability"
 local HANDLED_PROC_EVENTS = {}
 
 local function _add_handled_proc_event(name)
@@ -36,6 +37,7 @@ local function _add_handled_proc_event(name)
 end
 
 _add_handled_proc_event("on_block")
+_add_handled_proc_event("on_combat_ability")
 _add_handled_proc_event("on_windup_trigger")
 _add_handled_proc_event("on_hit")
 _add_handled_proc_event("on_kill")
@@ -294,6 +296,14 @@ if CLASS and CLASS.PlayerUnitBuffExtension then
         local pulses = _active_pulses()
 
         if not pulses or self ~= pulses.buff_extension then
+            return
+        end
+
+        if event == PROC_EVENT_ON_COMBAT_ABILITY then
+            if mod._external_recovery and mod._external_recovery.on_proc_event then
+                mod._external_recovery.on_proc_event(self, event, params)
+            end
+
             return
         end
 

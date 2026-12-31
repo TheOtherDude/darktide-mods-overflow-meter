@@ -28,6 +28,7 @@ Excluded several talents only defined in the game's source but not reachable to 
 
 local mod = get_mod("OverflowMeter")
 local AttackSettings = require("scripts/settings/damage/attack_settings")
+local BuffSettings = require("scripts/settings/buff/buff_settings")
 local TalentSettings = require("scripts/settings/talent/talent_settings")
 
 local Recovery = mod._recovery
@@ -45,6 +46,7 @@ local COMBAT_ABILITY_TYPE = "combat_ability"
 local ATTACK_RESULT_DIED = AttackSettings.attack_results.died
 local ATTACK_TYPE_BUFF = AttackSettings.attack_types and AttackSettings.attack_types.buff or "buff"
 local ATTACK_TYPE_EXPLOSION = AttackSettings.attack_types and AttackSettings.attack_types.explosion or "explosion"
+local PROC_EVENT_ON_COMBAT_ABILITY = BuffSettings and BuffSettings.proc_events and BuffSettings.proc_events.on_combat_ability or "on_combat_ability"
 local RECENTLY_AFFLICTED_TTL = 1.0
 
 local cryptic_settings = TalentSettings.cryptic or {}
@@ -457,19 +459,37 @@ local function _process_ability_use(unit, talent_extension)
     end
 end
 
-local function _update_ability_charges(unit, state, talent_extension, ability_extension)
-    -- Husk actions are not available locally. Charge transitions are synchronized
-    -- for HUD cooldowns, making them the common client signal for peer ability use.
-    if ability_extension and ability_extension.remaining_ability_charges then
-        local charges = ability_extension:remaining_ability_charges(COMBAT_ABILITY_TYPE)
-        local previous_charges = state.charges
+-- Tracks peer Skitarius Voltaic Restoration (cryptic_coherency_toughness_on_ability).
+-- Local casts are driven directly by `on_combat_ability` in `External.on_proc_event`.
+-- Raw charge drops cannot be used because fractional charge spenders (Improved Tagging,
+-- melee damage passive) can cross integer charge thresholds without emitting `on_combat_ability`.
+-- All three Skitarius combat abilities (Discharge, Precision Stance, Chordclaw) transition the
+-- replicated `combat_ability.active` flag `false -> true` 1:1 with `on_combat_ability` (including
+-- Chordclaw's `if not active` guard on chained activations).
+local function _update_voltaic_restoration(unit, state, talent_extension)
+    if unit == External.unit or not _has_talent_buff(talent_extension, "cryptic_coherency_toughness_on_ability") then
+        state.voltaic_ability_active = nil
 
-        if previous_charges ~= nil and charges < previous_charges then
-            _process_ability_use(unit, talent_extension)
-        end
-
-        state.charges = charges
+        return
     end
+
+    local unit_data_extension = ScriptUnit.has_extension(unit, "unit_data_system")
+    local component = unit_data_extension
+        and unit_data_extension.read_component
+        and unit_data_extension:read_component("combat_ability")
+
+    if not component then
+        return
+    end
+
+    local active = component.active and true or false
+    local prev_active = state.voltaic_ability_active
+
+    if prev_active == false and active then
+        _process_ability_use(unit, talent_extension)
+    end
+
+    state.voltaic_ability_active = active
 end
 
 -- Tracks the Zealot Bolstering Prayer channel timeline independently of recipient
@@ -654,7 +674,7 @@ local function _scan_player_states(continuous)
                 External._has_peer_sharer_in_coherency = true
             end
 
-            _update_ability_charges(unit, state, talent_extension, ability_extension)
+            _update_voltaic_restoration(unit, state, talent_extension)
             _update_prayer_state(unit, state, equipped_ability, continuous)
             _process_dauntless_toughness_share(unit, state, talent_extension)
         end
@@ -891,7 +911,7 @@ External.observe_frame = function (ctx, compute_continuous)
                     ability_states[p_unit] = state
                 end
 
-                _update_ability_charges(p_unit, state, talent_extension, ability_extension)
+                _update_voltaic_restoration(p_unit, state, talent_extension)
                 _update_prayer_state(p_unit, state, equipped_ability, continuous)
             end
         end
@@ -990,6 +1010,26 @@ local function _is_current_buff_extension(buff_extension)
     end
 
     return true
+end
+
+External.on_proc_event = function (buff_extension, event, params)
+    if event ~= PROC_EVENT_ON_COMBAT_ABILITY then
+        return
+    end
+
+    local unit = External.unit
+
+    if not unit or buff_extension ~= External.buff_extension then
+        return
+    end
+
+    local unit_data_extension = ScriptUnit.has_extension(unit, "unit_data_system")
+
+    if unit_data_extension and unit_data_extension.is_resimulating then
+        return
+    end
+
+    _process_ability_use(unit, _talent_extension(unit))
 end
 
 External.on_buff_added = function (buff_extension, buff_template_id)
