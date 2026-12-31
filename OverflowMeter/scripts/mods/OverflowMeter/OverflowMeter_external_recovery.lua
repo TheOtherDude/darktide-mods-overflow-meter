@@ -1129,11 +1129,19 @@ local function _is_online_radiance_attack_type(attack_type)
     return attack_type == ATTACK_TYPE_BUFF or attack_type == ATTACK_TYPE_EXPLOSION
 end
 
--- Matches live Darktide 1.14.x server behavior (Fatshark forum #128558):
+-- Approximates live Darktide 1.14.x server behavior (Fatshark forum #128558):
 -- On remote games, direct melee/hitscan kills run in weapon_system (fixed_update) before
 -- behavior_system + MinionDeathManager:update() strip minion buffs via set_unit_local, so
--- next-frame on_kill evaluates 0 holy/flamer_assault stacks. Online eligibility is explicitly
--- restricted to raw `buff` (DoT) and `explosion` kills (independent of `count_as_ranged_attack`).
+-- next-frame on_kill normally evaluates 0 holy/flamer_assault stacks. Online eligibility is
+-- explicitly restricted to raw `buff` (DoT) and `explosion` kills (independent of
+-- `count_as_ranged_attack`).
+--
+-- Known approximation: melee/ranged kills can still proc online whenever `set_dead()` /
+-- `set_unit_local()` is delayed past frame 0 — e.g. breeds with pre-death/custom death
+-- sequences (Flamers, Poxbursters, Daemonhosts, Beasts of Nurgle) or non-instant-ragdoll
+-- death animations in `BtDieAction`. We intentionally omit that small subset rather than
+-- mirroring server ragdoll/stagger rules on the client; remove the `not _is_server()` gate
+-- below once Fatshark fixes #128558.
 -- On local/host games (Meat Grinder / SoloPlay), direct kills remain enabled.
 External.is_radiance_kill_eligible = function (attacked_unit, attack_type, damage_profile)
     if not attacked_unit then
